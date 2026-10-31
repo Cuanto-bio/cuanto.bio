@@ -10,7 +10,7 @@ export type LayoutUser = {
 
 /**
  * Resolve the signed-in user for a server-rendered page whose server load reads
- * it from the `did` cookie, so the sidebar and page content reflect the real
+ * it from the `session` cookie, so the sidebar and page content reflect the real
  * session.
  *
  * On the web the cookie is visible to that server load, so `data` already

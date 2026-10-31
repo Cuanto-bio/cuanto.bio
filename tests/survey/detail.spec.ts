@@ -4,6 +4,7 @@ import {
   seedProtocol,
   seedSurvey,
   seedSurveyWithCoordinates,
+  sessionCookie,
   teardownDid,
   test,
 } from '../fixtures.js';
@@ -18,16 +19,7 @@ test('survey detail page shows Edit link for owner', async ({
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: EDIT_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(EDIT_DID)]);
 
   const { protocolRkey } = await seedProtocol(sql, EDIT_DID);
   const protocolUri = `at://${EDIT_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
@@ -57,16 +49,7 @@ test('edit page saves updated location name', async ({
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: EDIT_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(EDIT_DID)]);
 
   const { protocolRkey } = await seedProtocol(sql, EDIT_DID);
   const protocolUri = `at://${EDIT_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
@@ -110,16 +93,7 @@ test('edit form shows coexisting point + bbox and persists removing the bbox', a
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: LOC_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(LOC_DID)]);
 
   const { protocolRkey } = await seedProtocol(sql, LOC_DID);
   const protocolUri = `at://${LOC_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
@@ -220,16 +194,7 @@ test('editing a point coordinate via the input persists the new value', async ({
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: LOC2_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(LOC2_DID)]);
 
   const { protocolRkey } = await seedProtocol(sql, LOC2_DID);
   const protocolUri = `at://${LOC2_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
@@ -326,16 +291,7 @@ test('finishing a point edit with a blank coordinate removes the point', async (
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: LOCBLANK_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(LOCBLANK_DID)]);
 
   const { protocolRkey } = await seedProtocol(sql, LOCBLANK_DID);
   const protocolUri = `at://${LOCBLANK_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
@@ -426,16 +382,7 @@ test('finishing a bbox edit with a blank edge removes the bbox', async ({
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: BBOXBLANK_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(BBOXBLANK_DID)]);
 
   const { protocolRkey } = await seedProtocol(sql, BBOXBLANK_DID);
   const protocolUri = `at://${BBOXBLANK_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
@@ -528,16 +475,7 @@ test('edit form removes an existing track and persists its absence', async ({
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: LOC3_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(LOC3_DID)]);
 
   const { protocolRkey } = await seedProtocol(sql, LOC3_DID);
   const protocolUri = `at://${LOC3_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
@@ -631,16 +569,7 @@ test('edit form shows track distance and drops it when the track is removed', as
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: TRKDIST_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(TRKDIST_DID)]);
 
   // Serve a real GPX body for the published blob so the editor loads points.
   // Two fixes 0.01° apart in each axis near 37.8°N: ~1.42 km.
@@ -722,16 +651,7 @@ test('edit form trims a track that ran past the survey and shortens the duration
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: TRKTRIM_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(TRKTRIM_DID)]);
 
   // Three minutes of walking, then the surveyor forgot to stop recording and
   // the track kept going for most of an hour.
@@ -957,16 +877,7 @@ test('survey detail shows coordinates and map when survey has geo location', asy
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: COORDS_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(COORDS_DID)]);
 
   const { protocolRkey } = await seedProtocol(sql, COORDS_DID);
   const protocolUri = `at://${COORDS_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
@@ -1000,16 +911,7 @@ test('survey detail loads when protocol is not cached in IDB', async ({
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: MISSING_PROTOCOL_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(MISSING_PROTOCOL_DID)]);
 
   const { protocolRkey } = await seedProtocol(sql, MISSING_PROTOCOL_DID);
   const protocolUri = `at://${MISSING_PROTOCOL_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
@@ -1035,16 +937,7 @@ test('survey detail does not show coordinates or map when survey has no geo loca
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: COORDS_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(COORDS_DID)]);
 
   const { protocolRkey } = await seedProtocol(sql, COORDS_DID);
   const protocolUri = `at://${COORDS_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
@@ -1188,16 +1081,7 @@ test('owner survey detail shows the surveyor avatar and handle from the cache', 
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: SURVEYORS_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(SURVEYORS_DID)]);
 
   const { surveyRkey, protocolRkey } = await seedSurveyWithSurveyors(sql, 3);
 

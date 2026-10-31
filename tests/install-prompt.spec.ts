@@ -1,5 +1,11 @@
 import { devices } from '@playwright/test';
-import { expect, seedProtocol, teardownDid, test } from './fixtures.js';
+import {
+  expect,
+  seedProtocol,
+  sessionCookie,
+  teardownDid,
+  test,
+} from './fixtures.js';
 
 const iPhone = devices['iPhone 15'];
 
@@ -132,16 +138,7 @@ test.describe('auto-prompt after following a protocol', () => {
     context,
   }) => {
     await teardownDid(sql, DID);
-    await context.addCookies([
-      {
-        name: 'did',
-        value: DID,
-        domain: '127.0.0.1',
-        path: '/',
-        httpOnly: true,
-        sameSite: 'Lax',
-      },
-    ]);
+    await context.addCookies([await sessionCookie(DID)]);
     const { protocolRkey } = await seedProtocol(sql, DID);
 
     try {

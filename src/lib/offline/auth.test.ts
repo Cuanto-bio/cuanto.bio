@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 // signOut() has two real audiences: cookie-based web clients and bearer-token
 // native clients. A native client has no cookie to delete, so /auth/signout
-// (which only clears the `did` cookie) does nothing for it — the bearer
+// (which only clears the `session` cookie) does nothing for it — the bearer
 // token in localStorage has to be revoked server-side and dropped locally,
 // or a force-quit/relaunch leaves the user still signed in, since that's
 // exactly what /app/+layout.ts's guard checks via /api/me. See

@@ -1,4 +1,10 @@
-import { expect, seedProtocol, teardownDid, test } from '../fixtures.js';
+import {
+  expect,
+  seedProtocol,
+  sessionCookie,
+  teardownDid,
+  test,
+} from '../fixtures.js';
 
 const DRAFT_DID = 'did:test:draft-recovery-spec';
 const DRAFT_HANDLE = 'user-draft-recovery-spec';
@@ -8,17 +14,6 @@ const DRAFT_HANDLE = 'user-draft-recovery-spec';
 // round trip this draft is meant to survive).
 const STALE_AGE_MS = 20 * 60 * 1000;
 const FRESH_AGE_MS = 1000;
-
-function authCookie(did: string) {
-  return {
-    name: 'did',
-    value: did,
-    domain: '127.0.0.1',
-    path: '/',
-    httpOnly: true,
-    sameSite: 'Lax' as const,
-  };
-}
 
 function makeDraft(title: string, description: string, ageMs: number) {
   return {
@@ -63,7 +58,7 @@ test.describe('protocol form draft recovery', () => {
     page,
     context,
   }) => {
-    await context.addCookies([authCookie(DRAFT_DID)]);
+    await context.addCookies([await sessionCookie(DRAFT_DID)]);
     const draft = makeDraft(
       'Stale Draft Title',
       'Stale description',
@@ -84,7 +79,7 @@ test.describe('protocol form draft recovery', () => {
     page,
     context,
   }) => {
-    await context.addCookies([authCookie(DRAFT_DID)]);
+    await context.addCookies([await sessionCookie(DRAFT_DID)]);
     const draft = makeDraft(
       'Fresh Draft Title',
       'Fresh description',
@@ -111,7 +106,7 @@ test.describe('protocol form draft recovery', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(DRAFT_DID)]);
+    await context.addCookies([await sessionCookie(DRAFT_DID)]);
     const { protocolRkey } = await seedProtocol(sql, DRAFT_DID);
     const atUri = `at://${DRAFT_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
     const draft = makeDraft(

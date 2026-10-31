@@ -3,6 +3,7 @@ import {
   seedProtocol,
   seedSurvey,
   seedSurveyWithCoordinates,
+  sessionCookie,
   teardownDid,
   test,
 } from '../fixtures.js';
@@ -150,18 +151,8 @@ test('GET /api/surveys returns surveys ordered by createdAt DESC', async ({
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: ORDER_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
-
   await teardownDid(sql, ORDER_DID);
+  await context.addCookies([await sessionCookie(ORDER_DID)]);
   const { protocolRkey } = await seedProtocol(sql, ORDER_DID);
   const protocolUri = `at://${ORDER_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
 
@@ -190,18 +181,8 @@ test('/app/surveys renders surveys in createdAt DESC order', async ({
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: ORDER_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
-
   await teardownDid(sql, ORDER_DID);
+  await context.addCookies([await sessionCookie(ORDER_DID)]);
   const { protocolRkey } = await seedProtocol(sql, ORDER_DID);
   const protocolUri = `at://${ORDER_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
 

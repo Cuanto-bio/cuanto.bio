@@ -5,7 +5,7 @@ import sql from '$lib/server/db';
 /**
  * The native OAuth handoff.
  *
- * The app cannot use the `did` cookie (cross-site from capacitor://localhost),
+ * The app cannot use the `session` cookie (cross-site from capacitor://localhost),
  * and it cannot run the PDS authorization inside its own webview either — that
  * is what a system browser is for. So:
  *

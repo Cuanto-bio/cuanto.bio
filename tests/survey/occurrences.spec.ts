@@ -4,6 +4,7 @@ import {
   seedOccurrence,
   seedProtocol,
   seedSurvey,
+  sessionCookie,
   teardownDid,
   test,
 } from '../fixtures.js';
@@ -514,16 +515,7 @@ test('deleting an incidental occurrence in edit mode removes it from the DB', as
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: INC_EDIT_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(INC_EDIT_DID)]);
 
   const { protocolRkey } = await seedProtocol(sql, INC_EDIT_DID);
   const protocolUri = `at://${INC_EDIT_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
@@ -621,16 +613,7 @@ test('resetting a protocol-target occurrence in edit mode deletes it from the DB
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: TARGET_DEL_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(TARGET_DEL_DID)]);
 
   const { protocolRkey, taxonTargetUri } = await seedProtocol(
     sql,
@@ -703,16 +686,7 @@ test('clearing a protocol-target occurrence count in edit mode deletes it from t
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: TARGET_DEL_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(TARGET_DEL_DID)]);
 
   const { protocolRkey, taxonTargetUri } = await seedProtocol(
     sql,
@@ -786,16 +760,7 @@ test('leaving a bare "-" in a protocol-target occurrence count in edit mode dele
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: TARGET_DEL_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(TARGET_DEL_DID)]);
 
   const { protocolRkey, taxonTargetUri } = await seedProtocol(
     sql,
@@ -868,16 +833,7 @@ test('setting a protocol-target occurrence count to zero in edit mode deletes it
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: TARGET_DEL_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(TARGET_DEL_DID)]);
 
   const { protocolRkey, taxonTargetUri } = await seedProtocol(
     sql,

@@ -1,4 +1,4 @@
-import { expect, teardownDid, test } from '../fixtures.js';
+import { expect, sessionCookie, teardownDid, test } from '../fixtures.js';
 
 // ── Protocol creation with locationOptions ────────────────────────────────────
 //
@@ -17,16 +17,7 @@ test.describe('protocol creation with locationOptions', () => {
       INSERT INTO users (did, handle) VALUES (${LOC_DID}, ${LOC_HANDLE})
       ON CONFLICT (did) DO UPDATE SET handle = EXCLUDED.handle
     `;
-    await context.addCookies([
-      {
-        name: 'did',
-        value: LOC_DID,
-        domain: '127.0.0.1',
-        path: '/',
-        httpOnly: true,
-        sameSite: 'Lax',
-      },
-    ]);
+    await context.addCookies([await sessionCookie(LOC_DID)]);
 
     await page.goto('/protocols/new');
     await page.waitForLoadState('networkidle');

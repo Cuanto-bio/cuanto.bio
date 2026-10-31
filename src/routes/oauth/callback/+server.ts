@@ -2,6 +2,12 @@ import { createDidResolver } from '@atproto/oauth-client-node';
 import { redirect } from '@sveltejs/kit';
 import { env as privateEnv } from '$env/dynamic/private';
 import { env as publicEnv } from '$env/dynamic/public';
+import {
+  issueToken,
+  revokeToken,
+  SESSION_TTL_MS,
+  sweepExpiredTokens,
+} from '$lib/server/app-tokens';
 import { getClient } from '$lib/server/auth';
 import { insertUser } from '$lib/server/db/users';
 import logger from '$lib/server/logger';
@@ -17,8 +23,8 @@ import type { RequestHandler } from './$types';
 
 const log = logger.child({ component: 'oauth-callback' });
 
-// User has authorized access to their PDS, put their DID in a cookie and show
-// them the site
+// User has authorized access to their PDS, start a session for their DID and
+// show them the site
 export const GET: RequestHandler = async ({ url, cookies }) => {
   const { session } = await (await getClient()).callback(url.searchParams);
 
@@ -36,14 +42,27 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
   // authenticates with a bearer token, and leaving a session cookie in the
   // system browser would be an extra credential nobody uses.
   if (!isNative) {
-    cookies.set('did', session.did, {
+    // Signing in again replaces the session, so the old token must not stay
+    // live for the rest of its 30 days with nothing left pointing at it.
+    const previousToken = cookies.get('session');
+    if (previousToken) await revokeToken(previousToken);
+
+    const { token } = await issueToken(session.did, 'web', SESSION_TTL_MS);
+    cookies.set('session', token, {
       httpOnly: true,
       sameSite: 'lax',
       path: '/',
       secure: new URL(publicEnv.PUBLIC_URL).protocol === 'https:',
-      maxAge: 60 * 60 * 24 * 30, // 30 days
+      maxAge: SESSION_TTL_MS / 1000,
     });
+    // The pre-token cookie. Nothing reads it, so this is only tidying up.
+    cookies.delete('did', { path: '/' });
   }
+
+  // Fire-and-forget housekeeping; the flow does not depend on it.
+  sweepExpiredTokens().catch((err) =>
+    log.warn({ err }, 'Failed to sweep expired tokens'),
+  );
 
   const didRes = createDidResolver({});
   const didDoc = await didRes.resolve(session.did);

@@ -4,6 +4,7 @@ import {
   seedOccurrence,
   seedProtocol,
   seedSurvey,
+  sessionCookie,
   teardownDid,
   test,
 } from './fixtures.js';
@@ -33,16 +34,7 @@ test('follow button visible when authenticated', async ({
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(DID)]);
   const { protocolRkey } = await seedProtocol(sql, DID);
 
   try {
@@ -59,16 +51,7 @@ test('follow button visible when authenticated', async ({
 });
 
 test('follow flow', async ({ page, sql, context }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(DID)]);
   const { protocolRkey } = await seedProtocol(sql, DID);
 
   try {
@@ -104,16 +87,7 @@ test('follower count survives a reload (cached page load path)', async ({
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(DID)]);
   const { protocolRkey } = await seedProtocol(sql, DID);
   const protocolUri = `at://${DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
   const FOLLOWER_DID = 'did:test:follow-spec-other-follower';
@@ -136,16 +110,7 @@ test('follower count survives a reload (cached page load path)', async ({
 });
 
 test('unfollow flow', async ({ page, sql, context }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(DID)]);
   const { protocolRkey } = await seedProtocol(sql, DID);
   const protocolUri = `at://${DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
   await seedFollow(sql, DID, protocolUri);
@@ -205,16 +170,7 @@ test('unauthenticated view shows followers but no follow button', async ({
 });
 
 test('/protocols/following empty state', async ({ page, sql, context }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(DID)]);
   await sql`INSERT INTO users (did, handle) VALUES (${DID}, ${HANDLE}) ON CONFLICT (did) DO NOTHING`;
 
   try {
@@ -240,16 +196,7 @@ test('/app/protocols/following sorts by follow date DESC when nothing has been s
   const DID_A = 'did:test:follow-order-a';
   const DID_B = 'did:test:follow-order-b';
 
-  await context.addCookies([
-    {
-      name: 'did',
-      value: DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(DID)]);
   await sql`INSERT INTO users (did, handle) VALUES (${DID}, ${HANDLE}) ON CONFLICT (did) DO NOTHING`;
 
   const { protocolRkey: rKeyA } = await seedProtocol(sql, DID_A);
@@ -286,16 +233,7 @@ test('/app/protocols/following sorts by last survey date, overriding follow orde
   const DID_A = 'did:test:follow-lastsurvey-a';
   const DID_B = 'did:test:follow-lastsurvey-b';
 
-  await context.addCookies([
-    {
-      name: 'did',
-      value: DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(DID)]);
   await sql`INSERT INTO users (did, handle) VALUES (${DID}, ${HANDLE}) ON CONFLICT (did) DO NOTHING`;
 
   const { protocolRkey: rKeyA, taxonTargetUri: targetA } = await seedProtocol(
@@ -345,16 +283,7 @@ test('/app/protocols/following can switch sort to follow date via the sort contr
   const DID_A = 'did:test:follow-sortctrl-a';
   const DID_B = 'did:test:follow-sortctrl-b';
 
-  await context.addCookies([
-    {
-      name: 'did',
-      value: DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(DID)]);
   await sql`INSERT INTO users (did, handle) VALUES (${DID}, ${HANDLE}) ON CONFLICT (did) DO NOTHING`;
 
   const { protocolRkey: rKeyA, taxonTargetUri: targetA } = await seedProtocol(
@@ -407,16 +336,7 @@ test('/app/protocols/following search filters by title', async ({
   const DID_A = 'did:test:follow-search-a';
   const DID_B = 'did:test:follow-search-b';
 
-  await context.addCookies([
-    {
-      name: 'did',
-      value: DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(DID)]);
   await sql`INSERT INTO users (did, handle) VALUES (${DID}, ${HANDLE}) ON CONFLICT (did) DO NOTHING`;
 
   const { protocolRkey: rKeyA } = await seedProtocol(

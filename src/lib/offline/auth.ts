@@ -10,8 +10,8 @@ export async function signOut() {
   lockIdbUntilReload();
 
   if (isNative()) {
-    // Bearer clients have no cookie to delete, so /auth/signout (which just
-    // clears the `did` cookie) does nothing for them. Revoke the token
+    // Bearer clients have no cookie, so /auth/signout (which acts on the
+    // `session` cookie) does nothing for them. Revoke the token
     // server-side — hooks.client.ts's fetch wrapper attaches it automatically
     // — and drop it locally either way: a failed revoke must not leave sign
     // out doing nothing, since the local token is what /app/+layout.ts's

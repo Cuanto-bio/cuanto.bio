@@ -2,14 +2,15 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import sql from '$lib/server/db';
 
 /**
- * Opaque bearer tokens for non-browser clients (the Capacitor iOS app), which
- * cannot use the `did` cookie: the app loads from `capacitor://localhost` and
- * calls `https://cuanto.bio`, so the cookie is cross-site and WKWebView drops
- * it.
+ * Opaque tokens, the app's one kind of credential. Two clients present them:
  *
- * A token carries exactly the authority the `did` cookie does — it names a DID
- * whose real OAuth session (including DPoP keys) lives in `oauth_sessions`.
- * Nothing here touches the PDS session layer.
+ * - the web app, in the `session` cookie.
+ * - non-browser clients (the Capacitor iOS app), as a bearer token, because they
+ *   cannot use a cookie: the app loads from `capacitor://localhost` and calls
+ *   `https://cuanto.bio`, so the cookie is cross-site and WKWebView drops it.
+ *
+ * A token names a DID whose real OAuth session (including DPoP keys) lives in
+ * `oauth_sessions`. Nothing here touches the PDS session layer.
  */
 
 // 32 bytes of CSPRNG output. Guessing is not a threat model at this size, which
@@ -17,12 +18,15 @@ import sql from '$lib/server/db';
 const TOKEN_BYTES = 32;
 
 /**
- * One year. Deliberately not the `did` cookie's 30 days: this is a field app
+ * One year. Deliberately not the session cookie's 30 days: this is a field app
  * for multi-month survey seasons, and being logged out mid-survey on a
  * mountainside is a data-loss event, not an inconvenience. Revocation, not
  * expiry, is the real control here — see `revokeToken`.
  */
 export const TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+
+/** Web sessions, which also bounds the `session` cookie's maxAge. */
+export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
  * SHA-256, not a password hash. The stored value protects against a leaked
@@ -59,9 +63,10 @@ export function parseBearer(header: string | undefined | null): string | null {
 export async function issueToken(
   did: string,
   label?: string,
+  ttlMs: number = TOKEN_TTL_MS,
 ): Promise<{ token: string; expiresAt: Date }> {
   const token = randomBytes(TOKEN_BYTES).toString('base64url');
-  const expiresAt = new Date(Date.now() + TOKEN_TTL_MS);
+  const expiresAt = new Date(Date.now() + ttlMs);
   await sql`
     INSERT INTO app_tokens (token_hash, did, label, expires_at)
     VALUES (${hashToken(token)}, ${did}, ${label ?? null}, ${expiresAt})
@@ -76,10 +81,20 @@ export async function issueToken(
  */
 const LAST_USED_REFRESH_MS = 60 * 60 * 1000;
 
+/** Resolves an `Authorization` header to a DID. See `resolveTokenDid`. */
+export async function resolveBearerDid(
+  header: string | undefined | null,
+): Promise<string | undefined> {
+  const token = parseBearer(header);
+  if (!token) return undefined;
+  return resolveTokenDid(token);
+}
+
 /**
- * Resolves an `Authorization` header to a DID, or undefined if it does not name
- * a live token. Unknown, expired and revoked tokens are indistinguishable to
- * the caller on purpose — the header either authenticates or it does not.
+ * Resolves a token to a DID, or undefined if it is not a live token. Unknown,
+ * expired and revoked tokens are indistinguishable to the caller on purpose —
+ * the token either authenticates or it does not. A query failure throws rather
+ * than resolving to undefined: an outage is not a sign-out.
  *
  * Authentication is a plain SELECT rather than `UPDATE … RETURNING`. Every
  * authenticated request runs this, and the app fires a dozen /api calls in
@@ -88,12 +103,9 @@ const LAST_USED_REFRESH_MS = 60 * 60 * 1000;
  * is therefore throttled to once per LAST_USED_REFRESH_MS and not awaited — it
  * is bookkeeping, and a request must not fail or wait on it.
  */
-export async function resolveBearerDid(
-  header: string | undefined | null,
+export async function resolveTokenDid(
+  token: string,
 ): Promise<string | undefined> {
-  const token = parseBearer(header);
-  if (!token) return undefined;
-
   const tokenHash = hashToken(token);
   const rows = await sql<{ did: string; last_used_at: Date | null }[]>`
     SELECT did, last_used_at FROM app_tokens
@@ -133,6 +145,11 @@ export async function revokeAllTokensForDid(did: string): Promise<void> {
     SET revoked_at = now()
     WHERE did = ${did} AND revoked_at IS NULL
   `;
+}
+
+/** Drops expired rows. Called opportunistically; nothing depends on it. */
+export async function sweepExpiredTokens(): Promise<void> {
+  await sql`DELETE FROM app_tokens WHERE expires_at < now()`;
 }
 
 /**

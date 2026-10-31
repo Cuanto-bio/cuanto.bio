@@ -1,4 +1,10 @@
-import { expect, seedProtocol, teardownDid, test } from '../fixtures.js';
+import {
+  expect,
+  seedProtocol,
+  sessionCookie,
+  teardownDid,
+  test,
+} from '../fixtures.js';
 import { cacheAndOpenNewSurvey, confirmFinishSurvey } from './helpers.js';
 
 const HANDLE = 'user-survey-spec';
@@ -253,16 +259,7 @@ test('the account default license is stamped onto new remarks', async ({
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: LICENSE_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(LICENSE_DID)]);
 
   const { protocolRkey } = await seedProtocol(sql, LICENSE_DID);
 

@@ -4,6 +4,7 @@ import {
   seedOccurrence,
   seedProtocol,
   seedSurvey,
+  sessionCookie,
   teardownDid,
   test,
 } from '../fixtures.js';
@@ -20,17 +21,6 @@ import {
 const DID = 'did:test:app-protocol-detail-spec';
 const HANDLE = 'user-app-protocol-detail-spec';
 
-function authCookie() {
-  return {
-    name: 'did',
-    value: DID,
-    domain: '127.0.0.1',
-    path: '/',
-    httpOnly: true,
-    sameSite: 'Lax' as const,
-  };
-}
-
 // Hold the activity fetch open so assertions can run while it is still in
 // flight, the way a slow connection would.
 async function delayActivityFetch(page: Page, rkey: string, ms: number) {
@@ -45,7 +35,7 @@ test('shows a loading state, not an offline message, while activity streams in',
   sql,
   context,
 }) => {
-  await context.addCookies([authCookie()]);
+  await context.addCookies([await sessionCookie(DID)]);
   const seeded = await seedProtocol(sql, DID, 'Streaming Protocol');
   const protocolUri = `at://${DID}/bio.cuanto.surveyProtocol/${seeded.protocolRkey}`;
   const survey = await seedSurvey(sql, DID, protocolUri, 'Some Place');
@@ -98,7 +88,7 @@ test('says surveys could not be loaded when the request fails', async ({
   sql,
   context,
 }) => {
-  await context.addCookies([authCookie()]);
+  await context.addCookies([await sessionCookie(DID)]);
   const seeded = await seedProtocol(sql, DID, 'Streaming Protocol');
 
   try {
@@ -138,7 +128,7 @@ test('says surveys are unavailable offline when the request never reaches the se
   sql,
   context,
 }) => {
-  await context.addCookies([authCookie()]);
+  await context.addCookies([await sessionCookie(DID)]);
   const seeded = await seedProtocol(sql, DID, 'Streaming Protocol');
 
   try {

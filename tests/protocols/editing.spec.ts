@@ -1,21 +1,16 @@
-import { expect, seedProtocol, teardownDid, test } from '../fixtures.js';
+import {
+  expect,
+  seedProtocol,
+  sessionCookie,
+  teardownDid,
+  test,
+} from '../fixtures.js';
 import { seedTaxonTargets } from '../survey/helpers.js';
 
 const EDIT_DID = 'did:test:edit-spec';
 const EDIT_HANDLE = 'user-edit-spec';
 const OTHER_DID = 'did:test:edit-spec-other';
 const OTHER_HANDLE = 'user-edit-spec-other';
-
-function authCookie(did: string) {
-  return {
-    name: 'did',
-    value: did,
-    domain: '127.0.0.1',
-    path: '/',
-    httpOnly: true,
-    sameSite: 'Lax' as const,
-  };
-}
 
 // ── Protocol editing ─────────────────────────────────────────────────────────
 
@@ -30,7 +25,7 @@ test.describe('protocol editing', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(EDIT_DID)]);
+    await context.addCookies([await sessionCookie(EDIT_DID)]);
     const { protocolRkey } = await seedProtocol(sql, EDIT_DID);
     await page.goto(`/protocols/${EDIT_HANDLE}/${protocolRkey}`);
     await expect(
@@ -48,7 +43,7 @@ test.describe('protocol editing', () => {
       INSERT INTO users (did, handle) VALUES (${OTHER_DID}, ${OTHER_HANDLE})
       ON CONFLICT (did) DO NOTHING
     `;
-    await context.addCookies([authCookie(OTHER_DID)]);
+    await context.addCookies([await sessionCookie(OTHER_DID)]);
     await page.goto(`/protocols/${EDIT_HANDLE}/${protocolRkey}`);
     await expect(
       page.getByRole('link', { name: 'Edit', exact: true }),
@@ -65,7 +60,7 @@ test.describe('protocol editing', () => {
       INSERT INTO users (did, handle) VALUES (${OTHER_DID}, ${OTHER_HANDLE})
       ON CONFLICT (did) DO NOTHING
     `;
-    await context.addCookies([authCookie(OTHER_DID)]);
+    await context.addCookies([await sessionCookie(OTHER_DID)]);
     const response = await page.goto(
       `/protocols/${EDIT_HANDLE}/${protocolRkey}/edit`,
     );
@@ -86,7 +81,7 @@ test.describe('protocol editing', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(EDIT_DID)]);
+    await context.addCookies([await sessionCookie(EDIT_DID)]);
     const { protocolRkey } = await seedProtocol(sql, EDIT_DID);
     await page.goto(`/protocols/${EDIT_HANDLE}/${protocolRkey}/edit`);
     await expect(page.locator('[name="title"]')).toHaveValue('Test Protocol');
@@ -100,7 +95,7 @@ test.describe('protocol editing', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(EDIT_DID)]);
+    await context.addCookies([await sessionCookie(EDIT_DID)]);
     const { protocolRkey } = await seedProtocol(sql, EDIT_DID);
     await page.goto(`/protocols/${EDIT_HANDLE}/${protocolRkey}/edit`);
 
@@ -121,7 +116,7 @@ test.describe('protocol editing', () => {
   });
 
   test('editing replaces survey targets', async ({ page, sql, context }) => {
-    await context.addCookies([authCookie(EDIT_DID)]);
+    await context.addCookies([await sessionCookie(EDIT_DID)]);
     const { protocolRkey } = await seedProtocol(sql, EDIT_DID);
     const protocolUri = `at://${EDIT_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
 
@@ -188,7 +183,7 @@ test.describe('target classification', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(EDIT_DID)]);
+    await context.addCookies([await sessionCookie(EDIT_DID)]);
     const { protocolRkey } = await seedProtocol(sql, EDIT_DID);
     // Only the search endpoint, not /api/taxa/classifications
     await page.route(
@@ -245,7 +240,7 @@ test.describe('target classification', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(EDIT_DID)]);
+    await context.addCookies([await sessionCookie(EDIT_DID)]);
     // Of the seeded targets only Orienthella piunca is an iNat taxon; Quercus
     // agrifolia is a GBIF taxon and the third is verbatim.
     const { protocolRkey } = await seedProtocol(sql, EDIT_DID);
@@ -285,7 +280,7 @@ test.describe('target classification', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(EDIT_DID)]);
+    await context.addCookies([await sessionCookie(EDIT_DID)]);
     const { protocolRkey } = await seedProtocol(sql, EDIT_DID);
     // Not in INAT_MOCK's canned data, so iNat "has no taxonomy" for it
     await seedTaxonTargets(sql, EDIT_DID, protocolRkey, [
@@ -317,7 +312,7 @@ test.describe('target classification', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(EDIT_DID)]);
+    await context.addCookies([await sessionCookie(EDIT_DID)]);
     const { protocolRkey } = await seedProtocol(sql, EDIT_DID);
     await page.route(
       (url) => url.pathname === '/api/taxa',
@@ -357,7 +352,7 @@ test.describe('target classification', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(EDIT_DID)]);
+    await context.addCookies([await sessionCookie(EDIT_DID)]);
     const { protocolRkey } = await seedProtocol(sql, EDIT_DID);
     const unknownTaxonID = 'https://www.inaturalist.org/taxa/999999999';
     await seedTaxonTargets(sql, EDIT_DID, protocolRkey, [
@@ -404,7 +399,7 @@ test.describe('target classification', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(EDIT_DID)]);
+    await context.addCookies([await sessionCookie(EDIT_DID)]);
     const { protocolRkey } = await seedProtocol(sql, EDIT_DID);
     await page.route('**/api/taxa/classifications**', (route) =>
       route.fulfill({
@@ -434,7 +429,7 @@ test.describe('target classification', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(EDIT_DID)]);
+    await context.addCookies([await sessionCookie(EDIT_DID)]);
     const { protocolRkey } = await seedProtocol(sql, EDIT_DID);
     const protocolUri = `at://${EDIT_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
     await sql`

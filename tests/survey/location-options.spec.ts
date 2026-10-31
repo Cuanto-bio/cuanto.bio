@@ -2,6 +2,7 @@ import {
   expect,
   seedProtocolWithLocationOptions,
   seedProtocolWithManyLocationOptions,
+  sessionCookie,
   teardownDid,
   test,
 } from '../fixtures.js';
@@ -26,16 +27,7 @@ test.describe('survey with locationOptions', () => {
       INSERT INTO users (did, handle) VALUES (${LOC_SURVEY_DID}, ${LOC_SURVEY_HANDLE})
       ON CONFLICT (did) DO UPDATE SET handle = EXCLUDED.handle
     `;
-    await context.addCookies([
-      {
-        name: 'did',
-        value: LOC_SURVEY_DID,
-        domain: '127.0.0.1',
-        path: '/',
-        httpOnly: true,
-        sameSite: 'Lax',
-      },
-    ]);
+    await context.addCookies([await sessionCookie(LOC_SURVEY_DID)]);
     ({ protocolRkey: locProtocolRkey } = await seedProtocolWithLocationOptions(
       sql,
       LOC_SURVEY_DID,
@@ -232,16 +224,7 @@ test.describe('survey with many locationOptions (combobox)', () => {
       INSERT INTO users (did, handle) VALUES (${COMBOBOX_DID}, ${COMBOBOX_HANDLE})
       ON CONFLICT (did) DO UPDATE SET handle = EXCLUDED.handle
     `;
-    await context.addCookies([
-      {
-        name: 'did',
-        value: COMBOBOX_DID,
-        domain: '127.0.0.1',
-        path: '/',
-        httpOnly: true,
-        sameSite: 'Lax',
-      },
-    ]);
+    await context.addCookies([await sessionCookie(COMBOBOX_DID)]);
     ({ protocolRkey: comboboxProtocolRkey } =
       await seedProtocolWithManyLocationOptions(sql, COMBOBOX_DID));
   });

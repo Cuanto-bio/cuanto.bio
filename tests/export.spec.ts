@@ -10,6 +10,7 @@ import {
   seedProtocol,
   seedSurvey,
   seedSurveyTarget,
+  sessionCookie,
   teardownDid,
   test,
 } from './fixtures.js';
@@ -21,17 +22,6 @@ const EXPORT_HANDLE = 'user-export-spec';
 const OTHER_DID = 'did:test:export-spec-other';
 // Matches the value playwright.config.ts hands the dev server.
 const TAP_PASSWORD = 'devpassword';
-
-function authCookie(did: string) {
-  return {
-    name: 'did',
-    value: did,
-    domain: '127.0.0.1',
-    path: '/',
-    httpOnly: true,
-    sameSite: 'Lax' as const,
-  };
-}
 
 // Decompresses a gzip tar buffer and returns a map of filename -> content.
 async function extractTarGz(buffer: Buffer): Promise<Map<string, string>> {
@@ -175,7 +165,7 @@ test.describe('DwC-DP export endpoint', () => {
   });
 
   test('returns 404 for unknown protocol', async ({ context }) => {
-    await context.addCookies([authCookie(EXPORT_DID)]);
+    await context.addCookies([await sessionCookie(EXPORT_DID)]);
     const response = await context.request.get(
       '/api/protocols/nonexistent-handle/nonexistent-rkey/export',
     );
@@ -186,7 +176,7 @@ test.describe('DwC-DP export endpoint', () => {
     context,
     sql,
   }) => {
-    await context.addCookies([authCookie(EXPORT_DID)]);
+    await context.addCookies([await sessionCookie(EXPORT_DID)]);
     const { protocolRkey } = await seedProtocol(sql, EXPORT_DID);
     const response = await context.request.get(
       `/api/protocols/${EXPORT_HANDLE}/${protocolRkey}/export`,
@@ -203,7 +193,7 @@ test.describe('DwC-DP export endpoint', () => {
     context,
     sql,
   }) => {
-    await context.addCookies([authCookie(EXPORT_DID)]);
+    await context.addCookies([await sessionCookie(EXPORT_DID)]);
 
     // survey_targets are seeded directly below to control created_at; the
     // protocol_targets seedProtocol creates are unused by this test.
@@ -256,7 +246,7 @@ test.describe('DwC-DP export endpoint', () => {
     context,
     sql,
   }) => {
-    await context.addCookies([authCookie(EXPORT_DID)]);
+    await context.addCookies([await sessionCookie(EXPORT_DID)]);
 
     const { protocolRkey } = await seedProtocol(sql, EXPORT_DID);
     const protocolUri = `at://${EXPORT_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
@@ -287,7 +277,7 @@ test.describe('DwC-DP export endpoint', () => {
     context,
     sql,
   }) => {
-    await context.addCookies([authCookie(EXPORT_DID)]);
+    await context.addCookies([await sessionCookie(EXPORT_DID)]);
 
     const { protocolRkey } = await seedProtocol(sql, EXPORT_DID);
     const protocolUri = `at://${EXPORT_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
@@ -366,7 +356,7 @@ test.describe('DwC-DP export endpoint', () => {
     context,
     sql,
   }) => {
-    await context.addCookies([authCookie(EXPORT_DID)]);
+    await context.addCookies([await sessionCookie(EXPORT_DID)]);
 
     const { protocolRkey } = await seedProtocol(sql, EXPORT_DID);
     const protocolUri = `at://${EXPORT_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
@@ -412,7 +402,7 @@ test.describe('DwC-DP export endpoint', () => {
     context,
     sql,
   }) => {
-    await context.addCookies([authCookie(EXPORT_DID)]);
+    await context.addCookies([await sessionCookie(EXPORT_DID)]);
 
     const { protocolRkey } = await seedProtocol(sql, EXPORT_DID);
     const protocolUri = `at://${EXPORT_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
@@ -459,7 +449,7 @@ test.describe('DwC-DP export endpoint', () => {
     context,
     sql,
   }) => {
-    await context.addCookies([authCookie(EXPORT_DID)]);
+    await context.addCookies([await sessionCookie(EXPORT_DID)]);
     const { protocolRkey } = await seedProtocol(sql, EXPORT_DID);
     const protocolUri = `at://${EXPORT_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
 
@@ -531,7 +521,7 @@ test.describe('DwC-DP export endpoint', () => {
     context,
     sql,
   }) => {
-    await context.addCookies([authCookie(EXPORT_DID)]);
+    await context.addCookies([await sessionCookie(EXPORT_DID)]);
     const { protocolRkey } = await seedProtocol(sql, EXPORT_DID);
     const protocolUri = `at://${EXPORT_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
     const { surveyAtUri } = await seedSurvey(sql, EXPORT_DID, protocolUri);

@@ -5,6 +5,7 @@ import {
   seedOccurrence,
   seedProtocol,
   seedSurvey,
+  sessionCookie,
   teardownDid,
   test,
 } from '../fixtures.js';
@@ -32,17 +33,6 @@ const HANDLE = 'user-delete-spec';
 const OTHER_DID = 'did:test:delete-spec-other';
 const OTHER_HANDLE = 'user-delete-spec-other';
 
-function authCookie(did: string) {
-  return {
-    name: 'did',
-    value: did,
-    domain: '127.0.0.1',
-    path: '/',
-    httpOnly: true,
-    sameSite: 'Lax' as const,
-  };
-}
-
 async function seedFollow(
   sql: Sql,
   did: string,
@@ -68,7 +58,7 @@ test.describe('protocol deletion', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(DID)]);
+    await context.addCookies([await sessionCookie(DID)]);
     const { protocolRkey, taxonTargetUri } = await seedProtocol(sql, DID);
     const protocolUri = `at://${DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
     const { surveyAtUri } = await seedSurvey(sql, DID, protocolUri);
@@ -128,7 +118,7 @@ test.describe('protocol deletion', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(DID)]);
+    await context.addCookies([await sessionCookie(DID)]);
     const { protocolRkey } = await seedProtocol(sql, DID);
     await seedSurvey(
       sql,
@@ -158,7 +148,7 @@ test.describe('protocol deletion', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(DID)]);
+    await context.addCookies([await sessionCookie(DID)]);
     const { protocolRkey } = await seedProtocol(sql, DID);
 
     // Populate the IDB cache with the pre-deletion protocol, same as a
@@ -185,7 +175,7 @@ test.describe('protocol deletion', () => {
       INSERT INTO users (did, handle) VALUES (${OTHER_DID}, ${OTHER_HANDLE})
       ON CONFLICT (did) DO NOTHING
     `;
-    await context.addCookies([authCookie(OTHER_DID)]);
+    await context.addCookies([await sessionCookie(OTHER_DID)]);
 
     // page.request.post is treated as a fetch (not a full-page form
     // submission), so SvelteKit wraps the action failure as a 200 response
@@ -247,7 +237,7 @@ test.describe('protocol deletion', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(DID)]);
+    await context.addCookies([await sessionCookie(DID)]);
     const { protocolRkey } = await seedProtocol(sql, DID);
     await sql`
       UPDATE survey_protocols SET deleted_at = now()
@@ -305,7 +295,7 @@ test.describe('protocol deletion', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(DID)]);
+    await context.addCookies([await sessionCookie(DID)]);
     const { protocolRkey } = await seedProtocol(sql, DID);
     await sql`
       UPDATE survey_protocols SET deleted_at = now()
@@ -323,7 +313,7 @@ test.describe('protocol deletion', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(DID)]);
+    await context.addCookies([await sessionCookie(DID)]);
     const { protocolRkey } = await seedProtocol(sql, DID);
     await sql`
       UPDATE survey_protocols SET deleted_at = now()

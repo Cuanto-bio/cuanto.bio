@@ -1,4 +1,10 @@
-import { expect, seedProtocol, teardownDid, test } from '../fixtures.js';
+import {
+  expect,
+  seedProtocol,
+  sessionCookie,
+  teardownDid,
+  test,
+} from '../fixtures.js';
 import {
   cacheAndOpenNewSurvey,
   confirmFinishSurvey,
@@ -47,16 +53,7 @@ test('can create survey from protocol created by different user', async ({
   const otherDid = 'did:test:survey-spec-other-user';
   await seedProtocol(sql, otherDid);
 
-  await context.addCookies([
-    {
-      name: 'did',
-      value: otherDid,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(otherDid)]);
 
   await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
 

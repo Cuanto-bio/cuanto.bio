@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 // once the server has told us the underlying PDS/OAuth session is dead. The two
 // clients keep their credential in different places, so the two branches are
 // genuinely different code paths (see $lib/auth/token.ts for the native token
-// and src/routes/oauth/callback/+server.ts for the httpOnly `did` cookie).
+// and src/routes/oauth/callback/+server.ts for the httpOnly `session` cookie).
 
 const env = { native: false };
 vi.mock('$lib/platform', () => ({ isNative: () => env.native }));

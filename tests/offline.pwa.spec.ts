@@ -1,18 +1,14 @@
 import { test as base, devices, expect } from '@playwright/test';
 import postgres, { type Sql } from 'postgres';
-import { seedNativeToken, seedProtocol, teardownDid } from './fixtures.js';
+import {
+  seedNativeToken,
+  seedProtocol,
+  sessionCookie,
+  teardownDid,
+} from './fixtures.js';
 import { installNativeBridge } from './nativeBridge.js';
 
 const TEST_DB_URL = 'postgresql://cuanto:cuanto@localhost:5432/cuanto_test';
-
-const AUTH_COOKIE = {
-  name: 'did',
-  value: 'did:test:offline-pwa',
-  domain: '127.0.0.1',
-  path: '/',
-  httpOnly: true,
-  sameSite: 'Lax' as const,
-};
 
 type Fixtures = { sql: Sql };
 
@@ -29,10 +25,10 @@ test('app shell loads offline at an unvisited /app/* route', async ({
   page,
   context,
 }) => {
-  // Set a fake auth cookie so the /app/ layout does not redirect to /auth/signin.
-  // PDS_MOCK mode accepts any did value. Domain must match the preview server's
+  // Set an auth cookie so the /app/ layout does not redirect to /auth/signin.
+  // Domain must match the preview server's
   // host (127.0.0.1, not localhost).
-  await context.addCookies([AUTH_COOKIE]);
+  await context.addCookies([await sessionCookie('did:test:offline-pwa')]);
 
   // Navigate to /app/protocols (not /app/ — avoids the server's trailing-slash
   // redirect and SvelteKit's client-side redirect to /app/protocols). The SW
@@ -92,7 +88,7 @@ test('app shell loads offline at an unvisited /app/* route', async ({
 
 // The reported platform: the Android wrapper, on a narrow coarse-pointer
 // viewport, authenticating with a bearer token because the app-bound webview
-// never receives the `did` cookie. Both matter — the mobile nav only renders at
+// never receives the `session` cookie. Both matter — the mobile nav only renders at
 // that viewport, and the missing cookie is why the cached user is the only
 // thing that can keep the nav signed in when a load fails.
 const { viewport, hasTouch, isMobile } = devices['iPhone 15'];

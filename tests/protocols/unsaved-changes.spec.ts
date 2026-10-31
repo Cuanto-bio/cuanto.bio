@@ -1,20 +1,15 @@
 import { devices, type Page } from '@playwright/test';
-import { expect, seedProtocol, teardownDid, test } from '../fixtures.js';
+import {
+  expect,
+  seedProtocol,
+  sessionCookie,
+  teardownDid,
+  test,
+} from '../fixtures.js';
 
 const iPhone = devices['iPhone 15'];
 
 const DID = 'did:test:protocol-unsaved';
-
-function authCookie(did: string) {
-  return {
-    name: 'did',
-    value: did,
-    domain: '127.0.0.1',
-    path: '/',
-    httpOnly: true,
-    sameSite: 'Lax' as const,
-  };
-}
 
 // A viewport short enough that the protocol form overflows it, so a save button
 // pinned to the bottom of the screen is distinguishable from one that simply
@@ -40,7 +35,7 @@ test.describe('protocol form save button', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(DID)]);
+    await context.addCookies([await sessionCookie(DID)]);
     await seedProtocol(sql, DID);
     await page.setViewportSize(SHORT_VIEWPORT);
     await page.goto('/protocols/new');
@@ -54,7 +49,7 @@ test.describe('protocol form save button', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(DID)]);
+    await context.addCookies([await sessionCookie(DID)]);
     await seedProtocol(sql, DID);
     await page.setViewportSize(SHORT_VIEWPORT);
     await page.goto('/protocols/new');
@@ -75,7 +70,7 @@ test.describe('protocol form save button', () => {
       sql,
       context,
     }) => {
-      await context.addCookies([authCookie(DID)]);
+      await context.addCookies([await sessionCookie(DID)]);
       await seedProtocol(sql, DID);
       await page.goto('/protocols/new');
 
@@ -99,7 +94,7 @@ test.describe('protocol form unsaved changes', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(DID)]);
+    await context.addCookies([await sessionCookie(DID)]);
     await seedProtocol(sql, DID);
     await openNewProtocolForm(page);
 
@@ -113,7 +108,7 @@ test.describe('protocol form unsaved changes', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(DID)]);
+    await context.addCookies([await sessionCookie(DID)]);
     await seedProtocol(sql, DID);
     await openNewProtocolForm(page);
 
@@ -133,7 +128,7 @@ test.describe('protocol form unsaved changes', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(DID)]);
+    await context.addCookies([await sessionCookie(DID)]);
     await seedProtocol(sql, DID);
     await openNewProtocolForm(page);
 
@@ -154,7 +149,7 @@ test.describe('protocol form unsaved changes', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(DID)]);
+    await context.addCookies([await sessionCookie(DID)]);
     await seedProtocol(sql, DID);
     await openNewProtocolForm(page);
 
@@ -171,7 +166,7 @@ test.describe('protocol form unsaved changes', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(DID)]);
+    await context.addCookies([await sessionCookie(DID)]);
     await seedProtocol(sql, DID);
     await openNewProtocolForm(page);
 

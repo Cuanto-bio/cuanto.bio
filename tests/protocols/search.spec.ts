@@ -1,4 +1,4 @@
-import { expect, teardownDid, test } from '../fixtures.js';
+import { expect, sessionCookie, teardownDid, test } from '../fixtures.js';
 
 // ── Taxon autocomplete (regression guard for TaxonAutocomplete extraction) ────
 
@@ -20,16 +20,7 @@ test.describe('taxon autocomplete', () => {
       INSERT INTO users (did, handle) VALUES (${TAXON_DID}, ${TAXON_HANDLE})
       ON CONFLICT (did) DO UPDATE SET handle = EXCLUDED.handle
     `;
-    await context.addCookies([
-      {
-        name: 'did',
-        value: TAXON_DID,
-        domain: '127.0.0.1',
-        path: '/',
-        httpOnly: true,
-        sameSite: 'Lax',
-      },
-    ]);
+    await context.addCookies([await sessionCookie(TAXON_DID)]);
 
     await page.route('**/api/taxa**', (route) =>
       route.fulfill({
@@ -111,16 +102,7 @@ test.describe('Nominatim place search', () => {
       INSERT INTO users (did, handle) VALUES (${SEARCH_DID}, ${SEARCH_HANDLE})
       ON CONFLICT (did) DO UPDATE SET handle = EXCLUDED.handle
     `;
-    await context.addCookies([
-      {
-        name: 'did',
-        value: SEARCH_DID,
-        domain: '127.0.0.1',
-        path: '/',
-        httpOnly: true,
-        sameSite: 'Lax',
-      },
-    ]);
+    await context.addCookies([await sessionCookie(SEARCH_DID)]);
 
     await page.route('**/api/places**', (route) =>
       route.fulfill({

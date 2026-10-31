@@ -6,37 +6,52 @@ vi.mock('$lib/server/app-tokens', async () => {
   const actual = await vi.importActual<typeof import('$lib/server/app-tokens')>(
     '$lib/server/app-tokens',
   );
-  return { isBearerHeader: actual.isBearerHeader, resolveBearerDid: vi.fn() };
+  return {
+    isBearerHeader: actual.isBearerHeader,
+    resolveBearerDid: vi.fn(),
+    resolveTokenDid: vi.fn(),
+  };
 });
 vi.mock('$lib/server/db', () => ({ default: vi.fn() }));
 vi.mock('$lib/server/logger', () => ({
   default: { child: () => ({ info: vi.fn() }) },
 }));
 
-import { resolveBearerDid } from '$lib/server/app-tokens';
+import { resolveBearerDid, resolveTokenDid } from '$lib/server/app-tokens';
 import { handle } from './hooks.server';
 
 const COOKIE_DID = 'did:test:from-cookie';
+const SESSION = 'session-token';
 const TOKEN_DID = 'did:test:from-token';
 
-function makeEvent({
-  cookie,
-  authorization,
-}: {
-  cookie?: string;
+type EventOptions = {
+  session?: string;
+  didCookie?: string;
   authorization?: string;
-} = {}) {
+  path?: string;
+};
+
+function makeEvent({
+  session,
+  didCookie,
+  authorization,
+  path = '/api/me',
+}: EventOptions = {}) {
+  const cookies: Record<string, string | undefined> = {
+    session,
+    did: didCookie,
+  };
   const headers = new Headers();
   if (authorization) headers.set('authorization', authorization);
   return {
     locals: {} as App.Locals,
-    cookies: { get: (name: string) => (name === 'did' ? cookie : undefined) },
+    cookies: { get: (name: string) => cookies[name] },
     request: { method: 'GET', headers },
-    url: new URL('http://localhost/api/me'),
+    url: new URL(`http://localhost${path}`),
   };
 }
 
-async function run(opts?: { cookie?: string; authorization?: string }) {
+async function run(opts?: EventOptions) {
   const event = makeEvent(opts);
   const resolve = vi
     .fn()
@@ -48,11 +63,42 @@ async function run(opts?: { cookie?: string; authorization?: string }) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(resolveTokenDid).mockResolvedValue(COOKIE_DID);
 });
 
 describe('hooks.server handle — authentication', () => {
-  test('resolves the DID from the cookie when there is no auth header', async () => {
-    await expect(run({ cookie: COOKIE_DID })).resolves.toBe(COOKIE_DID);
+  test('resolves the DID from the session cookie when there is no auth header', async () => {
+    await expect(run({ session: SESSION })).resolves.toBe(COOKIE_DID);
+    expect(resolveTokenDid).toHaveBeenCalledWith(SESSION);
+    expect(resolveBearerDid).not.toHaveBeenCalled();
+  });
+
+  test('a session cookie that does not resolve leaves locals.did undefined', async () => {
+    vi.mocked(resolveTokenDid).mockResolvedValue(undefined);
+    await expect(run({ session: 'revoked' })).resolves.toBeUndefined();
+  });
+
+  // DIDs are public, so a cookie naming one proves nothing about the sender.
+  test('a did cookie alone authenticates nobody', async () => {
+    await expect(run({ didCookie: COOKIE_DID })).resolves.toBeUndefined();
+    expect(resolveTokenDid).not.toHaveBeenCalled();
+  });
+
+  // Swallowing this would turn a database outage into a 401, which the /app
+  // guard reads as "signed out" and clears the cached user.
+  test('a failed session lookup propagates', async () => {
+    vi.mocked(resolveTokenDid).mockRejectedValue(new Error('db down'));
+    await expect(run({ session: SESSION })).rejects.toThrow('db down');
+  });
+
+  test('/api/ping does not look up either credential', async () => {
+    await run({
+      session: SESSION,
+      authorization: 'Bearer tok',
+      path: '/api/ping',
+    });
+    await run({ session: SESSION, path: '/api/ping' });
+    expect(resolveTokenDid).not.toHaveBeenCalled();
     expect(resolveBearerDid).not.toHaveBeenCalled();
   });
 
@@ -68,7 +114,7 @@ describe('hooks.server handle — authentication', () => {
   test('bearer token wins over a cookie when both are sent', async () => {
     vi.mocked(resolveBearerDid).mockResolvedValue(TOKEN_DID);
     await expect(
-      run({ cookie: COOKIE_DID, authorization: 'Bearer tok' }),
+      run({ session: SESSION, authorization: 'Bearer tok' }),
     ).resolves.toBe(TOKEN_DID);
   });
 
@@ -78,7 +124,7 @@ describe('hooks.server handle — authentication', () => {
   test('an invalid bearer token does NOT fall back to the cookie', async () => {
     vi.mocked(resolveBearerDid).mockResolvedValue(undefined);
     await expect(
-      run({ cookie: COOKIE_DID, authorization: 'Bearer revoked' }),
+      run({ session: SESSION, authorization: 'Bearer revoked' }),
     ).resolves.toBeUndefined();
   });
 
@@ -88,7 +134,7 @@ describe('hooks.server handle — authentication', () => {
     // lock out a legitimately cookie-authenticated browser request.
     vi.mocked(resolveBearerDid).mockResolvedValue(undefined);
     await expect(
-      run({ cookie: COOKIE_DID, authorization: 'Basic abc' }),
+      run({ session: SESSION, authorization: 'Basic abc' }),
     ).resolves.toBe(COOKIE_DID);
   });
 });

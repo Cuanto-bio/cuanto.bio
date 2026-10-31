@@ -1,21 +1,17 @@
 import { test as base, expect, type Page } from '@playwright/test';
 import postgres, { type Sql } from 'postgres';
 import { CUANTO_IDB_VERSION } from '../src/lib/offline/constants';
-import { seedProtocol, seedSurvey, teardownDid } from './fixtures.js';
+import {
+  seedProtocol,
+  seedSurvey,
+  sessionCookie,
+  teardownDid,
+} from './fixtures.js';
 
 const TEST_DB_URL = 'postgresql://cuanto:cuanto@localhost:5432/cuanto_test';
 
 const DID = 'did:test:idb-pwa';
 const HANDLE = 'user-idb-pwa';
-
-const AUTH_COOKIE = {
-  name: 'did',
-  value: DID,
-  domain: '127.0.0.1',
-  path: '/',
-  httpOnly: true,
-  sameSite: 'Lax' as const,
-};
 
 async function seedFollow(
   sql: Sql,
@@ -46,6 +42,40 @@ async function waitForSW(page: Page): Promise<void> {
   await page.waitForLoadState('networkidle', { timeout: 10000 });
 }
 
+// Seed a pending survey directly into IDB.
+async function seedPendingSurvey(
+  page: Page,
+  protocolUri: string,
+  protocolRkey: string,
+): Promise<void> {
+  await page.evaluate(
+    ({ protocolUri, protocolRkey, CUANTO_IDB_VERSION }) => {
+      return new Promise<void>((resolve, reject) => {
+        const req = indexedDB.open('cuanto', CUANTO_IDB_VERSION);
+        req.onsuccess = () => {
+          const db = req.result;
+          const tx = db.transaction('pending-surveys', 'readwrite');
+          tx.objectStore('pending-surveys').add({
+            protocolUri,
+            protocolRkey,
+            locationName: 'Pending Test Park',
+            latitude: null,
+            longitude: null,
+            eventDate: new Date().toISOString().slice(0, 10),
+            eventDurationValue: 0,
+            occurrences: [],
+            createdAt: Date.now(),
+          });
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        };
+        req.onerror = () => reject(req.error);
+      });
+    },
+    { protocolUri, protocolRkey, CUANTO_IDB_VERSION },
+  );
+}
+
 type Fixtures = { sql: Sql };
 
 const test = base.extend<Fixtures>({
@@ -62,7 +92,7 @@ test('following page shows cached protocol offline', async ({
   context,
   sql,
 }) => {
-  await context.addCookies([AUTH_COOKIE]);
+  await context.addCookies([await sessionCookie(DID)]);
   const { protocolRkey } = await seedProtocol(sql, DID);
   const protocolUri = `at://${DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
   await seedFollow(sql, DID, protocolUri);
@@ -88,7 +118,7 @@ test('surveys page shows cached surveys offline', async ({
   context,
   sql,
 }) => {
-  await context.addCookies([AUTH_COOKIE]);
+  await context.addCookies([await sessionCookie(DID)]);
   const { protocolRkey } = await seedProtocol(sql, DID);
   const protocolUri = `at://${DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
   await seedSurvey(sql, DID, protocolUri, 'Offline Test Park');
@@ -114,7 +144,7 @@ test('protocol detail loads from IDB cache offline', async ({
   context,
   sql,
 }) => {
-  await context.addCookies([AUTH_COOKIE]);
+  await context.addCookies([await sessionCookie(DID)]);
   const { protocolRkey } = await seedProtocol(sql, DID);
 
   try {
@@ -140,7 +170,7 @@ test('New Protocol link navigates to working protocol creation page', async ({
   context,
   sql,
 }) => {
-  await context.addCookies([AUTH_COOKIE]);
+  await context.addCookies([await sessionCookie(DID)]);
   await seedProtocol(sql, DID);
 
   try {
@@ -159,7 +189,7 @@ test('pending surveys page shows a pending survey from IDB', async ({
   context,
   sql,
 }) => {
-  await context.addCookies([AUTH_COOKIE]);
+  await context.addCookies([await sessionCookie(DID)]);
   const { protocolRkey } = await seedProtocol(sql, DID);
   const protocolUri = `at://${DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
 
@@ -168,33 +198,7 @@ test('pending surveys page shows a pending survey from IDB', async ({
     await page.goto('/app/protocols');
     await waitForSW(page);
 
-    // Seed a pending survey directly into IDB.
-    await page.evaluate(
-      ({ protocolUri, protocolRkey, CUANTO_IDB_VERSION }) => {
-        return new Promise<void>((resolve, reject) => {
-          const req = indexedDB.open('cuanto', CUANTO_IDB_VERSION);
-          req.onsuccess = () => {
-            const db = req.result;
-            const tx = db.transaction('pending-surveys', 'readwrite');
-            tx.objectStore('pending-surveys').add({
-              protocolUri,
-              protocolRkey,
-              locationName: 'Pending Test Park',
-              latitude: null,
-              longitude: null,
-              eventDate: new Date().toISOString().slice(0, 10),
-              eventDurationValue: 0,
-              occurrences: [],
-              createdAt: Date.now(),
-            });
-            tx.oncomplete = () => resolve();
-            tx.onerror = () => reject(tx.error);
-          };
-          req.onerror = () => reject(req.error);
-        });
-      },
-      { protocolUri, protocolRkey, CUANTO_IDB_VERSION },
-    );
+    await seedPendingSurvey(page, protocolUri, protocolRkey);
 
     await context.setOffline(true);
     await page.goto('/app/surveys');
@@ -206,12 +210,52 @@ test('pending surveys page shows a pending survey from IDB', async ({
   }
 });
 
+// Sessions moved from a `did` cookie to an opaque token, so a browser still
+// holding the old cookie is signed out on its next request. Whatever it had
+// queued must still be there after it signs back in.
+test('pending surveys survive being signed out by the server', async ({
+  page,
+  context,
+  sql,
+}) => {
+  await context.addCookies([await sessionCookie(DID)]);
+  const { protocolRkey } = await seedProtocol(sql, DID);
+  const protocolUri = `at://${DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
+
+  try {
+    await page.goto('/app/protocols');
+    await waitForSW(page);
+    await seedPendingSurvey(page, protocolUri, protocolRkey);
+
+    await context.clearCookies();
+    await context.addCookies([
+      {
+        name: 'did',
+        value: DID,
+        domain: '127.0.0.1',
+        path: '/',
+        httpOnly: true,
+        sameSite: 'Lax',
+      },
+    ]);
+    await page.goto('/app/surveys');
+    await expect(page).toHaveURL(/\/auth\/signin/);
+
+    await context.clearCookies();
+    await context.addCookies([await sessionCookie(DID)]);
+    await page.goto('/app/surveys');
+    await expect(page.getByText('Pending Test Park')).toBeVisible();
+  } finally {
+    await teardownDid(sql, DID);
+  }
+});
+
 test('sidebar shows handle offline from IDB', async ({
   page,
   context,
   sql,
 }) => {
-  await context.addCookies([AUTH_COOKIE]);
+  await context.addCookies([await sessionCookie(DID)]);
   const { protocolRkey } = await seedProtocol(sql, DID);
 
   try {
@@ -235,7 +279,7 @@ test('surveys page renders cached surveys in createdAt DESC order when offline',
   context,
   sql,
 }) => {
-  await context.addCookies([AUTH_COOKIE]);
+  await context.addCookies([await sessionCookie(DID)]);
   const { protocolRkey } = await seedProtocol(sql, DID);
   const protocolUri = `at://${DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
 
@@ -278,7 +322,7 @@ test('deleting a survey removes it from IDB so it is gone when offline', async (
   context,
   sql,
 }) => {
-  await context.addCookies([AUTH_COOKIE]);
+  await context.addCookies([await sessionCookie(DID)]);
   const { protocolRkey } = await seedProtocol(sql, DID);
   const protocolUri = `at://${DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
   const { surveyRkey } = await seedSurvey(

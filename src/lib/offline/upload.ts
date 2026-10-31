@@ -35,8 +35,8 @@ export function authIssueFromError(
 }
 
 // Turns a failed /api response into the right error class: 403
-// pds_permission_required -> PdsScopeInsufficientError, 401 pds_session_expired
-// -> PdsSessionExpiredError, anything else -> a generic Error with `context`.
+// pds_permission_required -> PdsScopeInsufficientError, any 401 ->
+// PdsSessionExpiredError, anything else -> a generic Error with `context`.
 async function throwUploadError(
   resp: Response,
   context: string,
@@ -56,9 +56,9 @@ export function pdsAuthErrorFromResponse(
   if (status === 403 && body.error === 'pds_permission_required') {
     return new PdsScopeInsufficientError();
   }
-  if (status === 401 && body.error === 'pds_session_expired') {
-    return new PdsSessionExpiredError();
-  }
+  // Both `pds_session_expired` and the plain 401 for a dead app credential: the
+  // way forward is the same, and neither is a connectivity failure.
+  if (status === 401) return new PdsSessionExpiredError();
   return null;
 }
 

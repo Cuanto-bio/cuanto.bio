@@ -6,6 +6,8 @@ export { expect } from '@playwright/test';
 
 const TEST_DB_URL = 'postgresql://cuanto:cuanto@localhost:5432/cuanto_test';
 
+let sessionSql: Sql | undefined;
+
 const FAKE_CID = 'bafyreids4hmf6hmplkmcvjn57gqxq3gj2lspkutktkj4w53hnnqavtcr34';
 
 export async function seedProtocol(
@@ -376,7 +378,7 @@ export async function seedIncidentalOccurrence(
  *
  * Stash the returned value in localStorage under `cuanto:native-token` (with
  * page.addInitScript, before the first navigation) and the app authenticates
- * exactly as the wrapper does: no `did` cookie, just the token that
+ * exactly as the wrapper does: no `session` cookie, just the token that
  * src/hooks.client.ts attaches to same-origin requests.
  */
 export async function seedNativeToken(
@@ -393,7 +395,27 @@ export async function seedNativeToken(
   return token;
 }
 
+/**
+ * A live `session` cookie for `did`, for a Playwright browser context.
+ *
+ * Signs in the way /oauth/callback does, without running OAuth. Uses its own
+ * connection so that tests which never touch the database don't need the `sql`
+ * fixture just to authenticate.
+ */
+export async function sessionCookie(did: string) {
+  sessionSql ??= postgres(TEST_DB_URL, { max: 1, idle_timeout: 1 });
+  return {
+    name: 'session',
+    value: await seedNativeToken(sessionSql, did, 'web'),
+    domain: '127.0.0.1',
+    path: '/',
+    httpOnly: true,
+    sameSite: 'Lax' as const,
+  };
+}
+
 export async function teardownDid(sql: Sql, did: string): Promise<void> {
+  await sql`DELETE FROM app_tokens WHERE did = ${did}`;
   await sql`DELETE FROM remarks WHERE did = ${did}`;
   await sql`DELETE FROM identifications WHERE did = ${did}`;
   await sql`DELETE FROM occurrences WHERE did = ${did}`;
@@ -421,16 +443,7 @@ export const test = base.extend<TestFixtures>({
   protocolRkey: async ({ sql, context }, use) => {
     const did = 'did:test:survey-spec';
 
-    await context.addCookies([
-      {
-        name: 'did',
-        value: did,
-        domain: '127.0.0.1',
-        path: '/',
-        httpOnly: true,
-        sameSite: 'Lax',
-      },
-    ]);
+    await context.addCookies([await sessionCookie(did)]);
 
     const { protocolRkey } = await seedProtocol(sql, did);
     await use(protocolRkey);

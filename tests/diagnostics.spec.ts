@@ -1,18 +1,13 @@
 import type { Page } from '@playwright/test';
-import { expect, seedProtocol, teardownDid, test } from './fixtures.js';
+import {
+  expect,
+  seedProtocol,
+  sessionCookie,
+  teardownDid,
+  test,
+} from './fixtures.js';
 
 const DID = 'did:test:diagnostics-spec';
-
-function authCookie() {
-  return {
-    name: 'did',
-    value: DID,
-    domain: '127.0.0.1',
-    path: '/',
-    httpOnly: true,
-    sameSite: 'Lax' as const,
-  };
-}
 
 // -1 means "the app has not got there yet", which keeps a poll waiting instead
 // of failing. Deliberately never opens a database that does not exist: that
@@ -76,7 +71,7 @@ test('says nothing is recorded when the log is empty', async ({
   sql,
   context,
 }) => {
-  await context.addCookies([authCookie()]);
+  await context.addCookies([await sessionCookie(DID)]);
   await seedProtocol(sql, DID);
 
   await page.goto('/app/log');
@@ -85,7 +80,7 @@ test('says nothing is recorded when the log is empty', async ({
 });
 
 test('lists breadcrumbs the app recorded', async ({ page, sql, context }) => {
-  await context.addCookies([authCookie()]);
+  await context.addCookies([await sessionCookie(DID)]);
   await seedProtocol(sql, DID);
   await page.goto('/app');
   await recordVisibilityBreadcrumb(page);
@@ -97,7 +92,7 @@ test('lists breadcrumbs the app recorded', async ({ page, sql, context }) => {
 });
 
 test('clearing empties the log', async ({ page, sql, context }) => {
-  await context.addCookies([authCookie()]);
+  await context.addCookies([await sessionCookie(DID)]);
   await seedProtocol(sql, DID);
   await page.goto('/app');
   await recordVisibilityBreadcrumb(page);
@@ -114,7 +109,7 @@ test('clearing empties the log', async ({ page, sql, context }) => {
 // build I think I am?" is unanswerable from the device — which is how issue #50
 // got debugged against a deploy that predated the diagnostics entirely.
 test('names the build it is running', async ({ page, sql, context }) => {
-  await context.addCookies([authCookie()]);
+  await context.addCookies([await sessionCookie(DID)]);
   await seedProtocol(sql, DID);
 
   await page.goto('/app/log');
@@ -129,7 +124,7 @@ test('offers the log to a signed-in user from the sidebar', async ({
   sql,
   context,
 }) => {
-  await context.addCookies([authCookie()]);
+  await context.addCookies([await sessionCookie(DID)]);
   await seedProtocol(sql, DID);
 
   await page.goto('/app');

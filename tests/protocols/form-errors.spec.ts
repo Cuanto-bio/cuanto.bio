@@ -1,18 +1,13 @@
-import { expect, seedProtocol, teardownDid, test } from '../fixtures.js';
+import {
+  expect,
+  seedProtocol,
+  sessionCookie,
+  teardownDid,
+  test,
+} from '../fixtures.js';
 
 const FORM_ERR_DID = 'did:test:form-err-spec';
 const FORM_ERR_HANDLE = 'user-form-err-spec';
-
-function authCookie(did: string) {
-  return {
-    name: 'did',
-    value: did,
-    domain: '127.0.0.1',
-    path: '/',
-    httpOnly: true,
-    sameSite: 'Lax' as const,
-  };
-}
 
 // Submits the protocol form with `required` stripped, so the browser's own
 // constraint validation doesn't block submission and the server-side check can
@@ -68,7 +63,7 @@ test.describe('protocol form error display', () => {
       VALUES (${FORM_ERR_DID}, ${FORM_ERR_HANDLE})
       ON CONFLICT (did) DO NOTHING
     `;
-    await context.addCookies([authCookie(FORM_ERR_DID)]);
+    await context.addCookies([await sessionCookie(FORM_ERR_DID)]);
     await page.goto('/protocols/new');
 
     await submitWithoutClientValidation(page);
@@ -83,7 +78,7 @@ test.describe('protocol form error display', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(FORM_ERR_DID)]);
+    await context.addCookies([await sessionCookie(FORM_ERR_DID)]);
     const { protocolRkey } = await seedProtocol(sql, FORM_ERR_DID);
     await page.goto(`/protocols/${FORM_ERR_HANDLE}/${protocolRkey}/edit`);
 
@@ -102,7 +97,7 @@ test.describe('protocol form error display', () => {
     sql,
     context,
   }) => {
-    await context.addCookies([authCookie(FORM_ERR_DID)]);
+    await context.addCookies([await sessionCookie(FORM_ERR_DID)]);
     const { protocolRkey } = await seedProtocol(sql, FORM_ERR_DID);
     await page.addInitScript(() => {
       (window as unknown as { __scrolled: Element[] }).__scrolled = [];

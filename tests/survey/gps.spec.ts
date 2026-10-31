@@ -5,6 +5,7 @@ import {
   expect,
   seedProtocol,
   seedSurvey,
+  sessionCookie,
   teardownDid,
   test,
 } from '../fixtures.js';
@@ -347,16 +348,7 @@ test('survey detail shows Export GPX button and downloads GPX when local track e
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: TRACK_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(TRACK_DID)]);
 
   const { protocolRkey } = await seedProtocol(sql, TRACK_DID);
   const protocolUri = `at://${TRACK_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
@@ -398,16 +390,7 @@ test('survey detail reports the distance traveled along a local track', async ({
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: TRACK_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(TRACK_DID)]);
 
   const { protocolRkey } = await seedProtocol(sql, TRACK_DID);
   const protocolUri = `at://${TRACK_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
@@ -452,16 +435,7 @@ test('survey detail does not show Export GPX button when no track is available',
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: TRACK_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(TRACK_DID)]);
 
   const { protocolRkey } = await seedProtocol(sql, TRACK_DID);
   const protocolUri = `at://${TRACK_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
@@ -491,16 +465,7 @@ test('pending surveys list shows publish point/bbox/track checkboxes and togglin
   sql,
   context,
 }) => {
-  await context.addCookies([
-    {
-      name: 'did',
-      value: TRACK_DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(TRACK_DID)]);
 
   const { protocolRkey } = await seedProtocol(sql, TRACK_DID);
   const protocolUri = `at://${TRACK_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;

@@ -40,7 +40,7 @@ export const actions: Actions = {
     // A native client opens this page in the system browser with
     // ?client=native&challenge=<S256(verifier)>. Stashing the challenge in a
     // cookie carries it across the PDS round trip to /oauth/callback, which is
-    // where it decides between setting a `did` cookie and handing back a code.
+    // where it decides between setting a `session` cookie and handing back a code.
     // Rejecting a malformed challenge here rather than later means a broken
     // client fails before the user has typed anything.
     const challenge = url.searchParams.get('challenge');
@@ -62,7 +62,7 @@ export const actions: Actions = {
         // is what binds the code to the app that started the flow. Without
         // `secure`, an active network attacker on plain HTTP could overwrite it
         // with one derived from their own verifier and then redeem an
-        // intercepted code. Matches how the `did` cookie is set in
+        // intercepted code. Matches how the `session` cookie is set in
         // src/routes/oauth/callback/+server.ts.
         secure: new URL(publicEnv.PUBLIC_URL).protocol === 'https:',
         maxAge: 600,

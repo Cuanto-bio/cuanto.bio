@@ -225,13 +225,16 @@ describe('uploadPendingSurvey — PdsSessionExpiredError', () => {
     );
   });
 
-  test('throws generic error for non-session 401', async () => {
+  // The hook's own 401: no live credential. The user has to sign in either way,
+  // and reporting it as a connectivity failure would leave them to find out on
+  // their own.
+  test('throws PdsSessionExpiredError for a plain 401', async () => {
     global.fetch = vi.fn().mockResolvedValue({
       ok: false,
       status: 401,
       json: () => Promise.resolve({ error: 'Unauthorized' }),
     });
-    await expect(uploadPendingSurvey(baseSurveyRaw)).rejects.not.toBeInstanceOf(
+    await expect(uploadPendingSurvey(baseSurveyRaw)).rejects.toBeInstanceOf(
       PdsSessionExpiredError,
     );
   });
@@ -280,6 +283,19 @@ describe('uploadAllPending — PdsSessionExpiredError propagation', () => {
     await expect(uploadAllPending()).rejects.toBeInstanceOf(
       PdsSessionExpiredError,
     );
+  });
+
+  test('keeps the survey queued after a plain 401', async () => {
+    await savePendingSurvey({ ...baseSurvey, complete: true });
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      json: () => Promise.resolve({ error: 'Unauthorized' }),
+    });
+    await expect(uploadAllPending()).rejects.toBeInstanceOf(
+      PdsSessionExpiredError,
+    );
+    await expect(getPendingSurveys()).resolves.toHaveLength(1);
   });
 
   test('swallows other errors', async () => {

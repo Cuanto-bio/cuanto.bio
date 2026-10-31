@@ -95,7 +95,7 @@ async function clearCredentialIfSessionDead(response: Response): Promise<void> {
  * The native wrapper loads cuanto.bio live, so it is genuinely same-origin —
  * no URL rewriting, no CORS. But App-Bound Domains blocks the in-webview OAuth
  * redirect, so sign-in happens in the system browser and the webview never
- * receives the `did` cookie. It authenticates with the bearer token instead,
+ * receives the `session` cookie. It authenticates with the bearer token instead,
  * attached here (withBearerToken) to our own same-origin requests.
  *
  * A full page navigation still carries no header — there is no fetch to hook —

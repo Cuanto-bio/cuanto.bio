@@ -8,7 +8,10 @@ import {
   isBearerHeader,
   issueToken,
   resolveBearerDid,
+  resolveTokenDid,
   revokeToken,
+  SESSION_TTL_MS,
+  sweepExpiredTokens,
   TOKEN_TTL_MS,
 } from './app-tokens';
 
@@ -88,6 +91,43 @@ describe('issueToken', () => {
     const before = Date.now();
     const { expiresAt } = await issueToken(DID);
     expect(expiresAt.getTime()).toBeGreaterThanOrEqual(before + TOKEN_TTL_MS);
+  });
+
+  test('honors a shorter TTL for web sessions', async () => {
+    mockSql.mockResolvedValueOnce([]);
+    const before = Date.now();
+    const { expiresAt } = await issueToken(DID, 'web', SESSION_TTL_MS);
+    expect(expiresAt.getTime()).toBeGreaterThanOrEqual(before + SESSION_TTL_MS);
+    expect(expiresAt.getTime()).toBeLessThan(before + TOKEN_TTL_MS);
+  });
+});
+
+describe('resolveTokenDid', () => {
+  test('resolves the DID for a live token, looked up by hash', async () => {
+    mockSql.mockResolvedValueOnce([{ did: DID, last_used_at: new Date() }]);
+    await expect(resolveTokenDid('sometoken')).resolves.toBe(DID);
+    const params = mockSql.mock.calls[0].slice(1);
+    expect(params).toContain(hashToken('sometoken'));
+    expect(params).not.toContain('sometoken');
+  });
+
+  test('returns undefined when the query matches nothing', async () => {
+    mockSql.mockResolvedValueOnce([]);
+    await expect(resolveTokenDid('nope')).resolves.toBeUndefined();
+  });
+
+  test('lets a query failure propagate', async () => {
+    mockSql.mockRejectedValueOnce(new Error('db went away'));
+    await expect(resolveTokenDid('tok')).rejects.toThrow('db went away');
+  });
+});
+
+describe('sweepExpiredTokens', () => {
+  test('issues a delete', async () => {
+    await sweepExpiredTokens();
+    expect(mockSql.mock.calls[0][0].join('')).toContain(
+      'DELETE FROM app_tokens',
+    );
   });
 });
 

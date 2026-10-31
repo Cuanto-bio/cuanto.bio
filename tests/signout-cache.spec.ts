@@ -2,23 +2,13 @@ import {
   expect,
   seedProtocol,
   seedSurvey,
+  sessionCookie,
   teardownDid,
   test,
 } from './fixtures.js';
 
 const A_DID = 'did:test:signout-cache-a';
 const B_DID = 'did:test:signout-cache-b';
-
-function authCookie(did: string) {
-  return {
-    name: 'did',
-    value: did,
-    domain: '127.0.0.1',
-    path: '/',
-    httpOnly: true,
-    sameSite: 'Lax' as const,
-  };
-}
 
 /** A route handler that holds requests until `release` is called. */
 function gate() {
@@ -53,7 +43,7 @@ test("a sync still in flight at sign-out does not leave that user's surveys for 
     'Bishop Dune',
   );
 
-  await context.addCookies([authCookie(A_DID)]);
+  await context.addCookies([await sessionCookie(A_DID)]);
   await page.goto('/app/surveys');
   await expect(page.getByText('Alder Marsh')).toBeVisible();
 
@@ -94,7 +84,7 @@ test("a sync still in flight at sign-out does not leave that user's surveys for 
 
   await page.unroute('**/api/sync');
   await page.unroute('**/auth/signout');
-  await context.addCookies([authCookie(B_DID)]);
+  await context.addCookies([await sessionCookie(B_DID)]);
   await page.goto('/app/surveys');
 
   await expect(page.getByText('Bishop Dune')).toBeVisible();

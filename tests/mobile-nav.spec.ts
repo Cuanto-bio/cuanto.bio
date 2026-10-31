@@ -1,6 +1,12 @@
 import { devices } from '@playwright/test';
 import type { Sql } from 'postgres';
-import { expect, seedProtocol, teardownDid, test } from './fixtures.js';
+import {
+  expect,
+  seedProtocol,
+  sessionCookie,
+  teardownDid,
+  test,
+} from './fixtures.js';
 
 const DID = 'did:test:mobile-nav-spec';
 
@@ -22,16 +28,7 @@ test('shows "Followed Protocols" after navigating from /app/protocols/following 
   context,
 }) => {
   await teardownDid(sql, DID);
-  await context.addCookies([
-    {
-      name: 'did',
-      value: DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(DID)]);
   const { protocolRkey } = await seedProtocol(sql, DID);
   const protocolUri = `at://${DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
   await seedFollow(sql, DID, protocolUri);
@@ -61,16 +58,7 @@ test('resets scroll position after navigating from a scrolled-down list to a pro
   await teardownDid(sql, DID);
   for (const otherDid of otherDids) await teardownDid(sql, otherDid);
 
-  await context.addCookies([
-    {
-      name: 'did',
-      value: DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(DID)]);
   await sql`INSERT INTO users (did, handle) VALUES (${DID}, 'user-mobile-nav-scroll-spec') ON CONFLICT (did) DO NOTHING`;
 
   for (const otherDid of otherDids) {
@@ -108,16 +96,7 @@ test('signed-in cold launch (/app) lands on Followed Protocols, not All Protocol
   context,
 }) => {
   await teardownDid(sql, DID);
-  await context.addCookies([
-    {
-      name: 'did',
-      value: DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(DID)]);
   await sql`INSERT INTO users (did, handle) VALUES (${DID}, 'user-mobile-nav-spec') ON CONFLICT (did) DO NOTHING`;
 
   try {
@@ -137,16 +116,7 @@ test('highlights Explore (not Following) when signed in and viewing /protocols',
   context,
 }) => {
   await teardownDid(sql, DID);
-  await context.addCookies([
-    {
-      name: 'did',
-      value: DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(DID)]);
   await sql`INSERT INTO users (did, handle) VALUES (${DID}, 'user-mobile-nav-spec') ON CONFLICT (did) DO NOTHING`;
 
   try {
@@ -172,16 +142,7 @@ test('reaches the diagnostic log from the Explore popover', async ({
   context,
 }) => {
   await teardownDid(sql, DID);
-  await context.addCookies([
-    {
-      name: 'did',
-      value: DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(DID)]);
   await sql`INSERT INTO users (did, handle) VALUES (${DID}, 'user-mobile-nav-spec') ON CONFLICT (did) DO NOTHING`;
 
   try {
@@ -209,16 +170,7 @@ test('newly followed protocol appears in Following list immediately, without a r
   await teardownDid(sql, DID);
   await teardownDid(sql, EXISTING_DID);
   await teardownDid(sql, NEW_DID);
-  await context.addCookies([
-    {
-      name: 'did',
-      value: DID,
-      domain: '127.0.0.1',
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ]);
+  await context.addCookies([await sessionCookie(DID)]);
   await sql`INSERT INTO users (did, handle) VALUES (${DID}, 'user-mobile-nav-spec') ON CONFLICT (did) DO NOTHING`;
 
   // Suppress the auto-shown "install this app" dialog that a successful

@@ -1,4 +1,10 @@
-import { expect, seedProtocol, teardownDid, test } from './fixtures.js';
+import {
+  expect,
+  seedProtocol,
+  sessionCookie,
+  teardownDid,
+  test,
+} from './fixtures.js';
 
 // Follow/unfollow moved off SvelteKit form actions and onto this endpoint so
 // /app can be built statically (adapter-static rejects +page.server.ts, and
@@ -11,17 +17,6 @@ import { expect, seedProtocol, teardownDid, test } from './fixtures.js';
 
 const DID = 'did:test:follow-api-spec';
 const HANDLE = 'user-follow-api-spec';
-
-function authCookie(did: string) {
-  return {
-    name: 'did',
-    value: did,
-    domain: '127.0.0.1',
-    path: '/',
-    httpOnly: true,
-    sameSite: 'Lax' as const,
-  };
-}
 
 test.describe('/api/protocols/[handle]/[rkey]/follow', () => {
   test.afterEach(async ({ sql }) => {
@@ -38,7 +33,7 @@ test.describe('/api/protocols/[handle]/[rkey]/follow', () => {
 
   test('returns 404 for an unknown protocol', async ({ context, sql }) => {
     await seedProtocol(sql, DID);
-    await context.addCookies([authCookie(DID)]);
+    await context.addCookies([await sessionCookie(DID)]);
     const res = await context.request.post(
       `/api/protocols/${HANDLE}/does-not-exist/follow`,
     );
@@ -47,7 +42,7 @@ test.describe('/api/protocols/[handle]/[rkey]/follow', () => {
 
   test('returns 404 for an unknown handle', async ({ context, sql }) => {
     const { protocolRkey } = await seedProtocol(sql, DID);
-    await context.addCookies([authCookie(DID)]);
+    await context.addCookies([await sessionCookie(DID)]);
     const res = await context.request.post(
       `/api/protocols/nobody-here/${protocolRkey}/follow`,
     );
@@ -56,7 +51,7 @@ test.describe('/api/protocols/[handle]/[rkey]/follow', () => {
 
   test('POST follows the protocol', async ({ context, sql }) => {
     const { protocolRkey } = await seedProtocol(sql, DID);
-    await context.addCookies([authCookie(DID)]);
+    await context.addCookies([await sessionCookie(DID)]);
 
     const res = await context.request.post(
       `/api/protocols/${HANDLE}/${protocolRkey}/follow`,
@@ -77,7 +72,7 @@ test.describe('/api/protocols/[handle]/[rkey]/follow', () => {
     sql,
   }) => {
     const { protocolRkey } = await seedProtocol(sql, DID);
-    await context.addCookies([authCookie(DID)]);
+    await context.addCookies([await sessionCookie(DID)]);
     const url = `/api/protocols/${HANDLE}/${protocolRkey}/follow`;
 
     await context.request.post(url);
@@ -93,7 +88,7 @@ test.describe('/api/protocols/[handle]/[rkey]/follow', () => {
 
   test('DELETE unfollows the protocol', async ({ context, sql }) => {
     const { protocolRkey } = await seedProtocol(sql, DID);
-    await context.addCookies([authCookie(DID)]);
+    await context.addCookies([await sessionCookie(DID)]);
     const url = `/api/protocols/${HANDLE}/${protocolRkey}/follow`;
 
     await context.request.post(url);
@@ -109,7 +104,7 @@ test.describe('/api/protocols/[handle]/[rkey]/follow', () => {
 
   test('DELETE is a no-op when not following', async ({ context, sql }) => {
     const { protocolRkey } = await seedProtocol(sql, DID);
-    await context.addCookies([authCookie(DID)]);
+    await context.addCookies([await sessionCookie(DID)]);
 
     const res = await context.request.delete(
       `/api/protocols/${HANDLE}/${protocolRkey}/follow`,

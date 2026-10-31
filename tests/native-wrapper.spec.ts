@@ -219,7 +219,7 @@ test.describe('native wrapper on server-rendered routes', () => {
     sql,
   }) => {
     // The editor is server-rendered, so it authenticates from the request
-    // rather than from /api/me. The wrapper has no `did` cookie, and its
+    // rather than from /api/me. The wrapper has no `session` cookie, and its
     // bearer token used to be attached only to /api — leaving a signed-in
     // native owner bounced to sign in on a protocol they own.
     const { protocolRkey } = await seedProtocol(sql, OWNER_DID);

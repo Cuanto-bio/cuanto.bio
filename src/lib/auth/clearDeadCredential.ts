@@ -39,8 +39,9 @@ async function runClearDeadCredential(): Promise<void> {
     clearToken();
     return;
   }
-  // Web: the `did` cookie is httpOnly, so only the server can clear it.
-  // /auth/signout deletes it (then 302s to `/`, which fetch follows harmlessly).
+  // Web: the `session` cookie is httpOnly, so only the server can clear it.
+  // /auth/signout revokes and deletes it (then 302s to `/`, which fetch follows
+  // harmlessly).
   await fetch('/auth/signout').catch(() => {});
 }
 

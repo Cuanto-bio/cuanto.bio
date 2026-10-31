@@ -1,25 +1,20 @@
-import { expect, seedProtocol, teardownDid, test } from './fixtures.js';
+import {
+  expect,
+  seedProtocol,
+  sessionCookie,
+  teardownDid,
+  test,
+} from './fixtures.js';
 
 const DID = 'did:test:migrate-banner-spec';
 const HANDLE = 'user-migrate-banner-spec';
-
-function authCookie() {
-  return {
-    name: 'did',
-    value: DID,
-    domain: '127.0.0.1',
-    path: '/',
-    httpOnly: true,
-    sameSite: 'Lax' as const,
-  };
-}
 
 test('shows the migration banner when the user is flagged', async ({
   page,
   sql,
   context,
 }) => {
-  await context.addCookies([authCookie()]);
+  await context.addCookies([await sessionCookie(DID)]);
   const { protocolRkey } = await seedProtocol(sql, DID);
   await sql`UPDATE users SET needs_lexicon_migration = true WHERE did = ${DID}`;
 
@@ -38,7 +33,7 @@ test('no migration banner when the user is not flagged', async ({
   sql,
   context,
 }) => {
-  await context.addCookies([authCookie()]);
+  await context.addCookies([await sessionCookie(DID)]);
   const { protocolRkey } = await seedProtocol(sql, DID);
 
   try {
