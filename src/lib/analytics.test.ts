@@ -1,10 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
-const env = vi.hoisted((): Record<string, string | undefined> => ({}));
-
-vi.mock('$env/dynamic/public', () => ({ env }));
-
 import { loadAnalytics } from './analytics';
 
 const SCRIPT_URL = 'https://analytics.example.com/script.js';
@@ -16,47 +12,61 @@ function trackerScripts() {
   );
 }
 
+function respondWith(response: Partial<Response>) {
+  global.fetch = vi.fn().mockResolvedValue(response);
+}
+
+function respondWithConfig() {
+  respondWith({
+    status: 200,
+    json: () =>
+      Promise.resolve({ scriptUrl: SCRIPT_URL, websiteId: WEBSITE_ID }),
+  });
+}
+
 beforeEach(() => {
   document.head.innerHTML = '';
-  delete env.PUBLIC_UMAMI_SCRIPT_URL;
-  delete env.PUBLIC_UMAMI_WEBSITE_ID;
 });
 
 describe('loadAnalytics', () => {
-  test('adds the Umami tracker for the configured website', () => {
-    env.PUBLIC_UMAMI_SCRIPT_URL = SCRIPT_URL;
-    env.PUBLIC_UMAMI_WEBSITE_ID = WEBSITE_ID;
-    loadAnalytics();
+  test('adds the Umami tracker for the configured website', async () => {
+    respondWithConfig();
+    await loadAnalytics();
     const scripts = trackerScripts();
     expect(scripts).toHaveLength(1);
     expect(scripts[0].defer).toBe(true);
     expect(scripts[0].dataset.websiteId).toBe(WEBSITE_ID);
   });
 
-  test('keeps query strings out of tracked URLs', () => {
+  test('keeps query strings out of tracked URLs', async () => {
     // Sign-in URLs carry returnTo and the native sign-in challenge.
-    env.PUBLIC_UMAMI_SCRIPT_URL = SCRIPT_URL;
-    env.PUBLIC_UMAMI_WEBSITE_ID = WEBSITE_ID;
-    loadAnalytics();
+    respondWithConfig();
+    await loadAnalytics();
     expect(trackerScripts()[0].dataset.excludeSearch).toBe('true');
   });
 
-  test('honors Do Not Track', () => {
-    env.PUBLIC_UMAMI_SCRIPT_URL = SCRIPT_URL;
-    env.PUBLIC_UMAMI_WEBSITE_ID = WEBSITE_ID;
-    loadAnalytics();
+  test('honors Do Not Track', async () => {
+    respondWithConfig();
+    await loadAnalytics();
     expect(trackerScripts()[0].dataset.doNotTrack).toBe('true');
   });
 
-  test('adds nothing without a website ID', () => {
-    env.PUBLIC_UMAMI_SCRIPT_URL = SCRIPT_URL;
-    loadAnalytics();
+  test('adds nothing when this instance has no analytics', async () => {
+    respondWith({ status: 204 });
+    await loadAnalytics();
     expect(document.head.querySelectorAll('script')).toHaveLength(0);
   });
 
-  test('adds nothing without a script URL', () => {
-    env.PUBLIC_UMAMI_WEBSITE_ID = WEBSITE_ID;
-    loadAnalytics();
+  test('adds nothing when the server errors', async () => {
+    respondWith({ status: 500 });
+    await loadAnalytics();
+    expect(document.head.querySelectorAll('script')).toHaveLength(0);
+  });
+
+  // Offline is the normal case for a field app, so this must stay quiet.
+  test('resolves quietly when the config cannot be fetched', async () => {
+    global.fetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    await expect(loadAnalytics()).resolves.toBeUndefined();
     expect(document.head.querySelectorAll('script')).toHaveLength(0);
   });
 });

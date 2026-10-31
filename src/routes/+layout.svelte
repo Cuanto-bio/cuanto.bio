@@ -112,10 +112,9 @@ onMount(() => {
     );
   }
 
-  // Last, so nothing above depends on it: it reads $env/dynamic/public, which
-  // throws if the client and server builds disagree on kit.version.name (see
-  // scripts/app-version.js), and analytics is the least important thing here.
-  loadAnalytics();
+  // Last and not awaited: analytics is the least important thing here, so
+  // nothing above may depend on it.
+  void loadAnalytics();
 
   return () => {
     stopWatchdog();
