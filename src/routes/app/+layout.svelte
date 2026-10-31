@@ -84,7 +84,8 @@ async function migrateRecords() {
         );
         return;
       }
-      if (res.status === 401 && body.error === 'pds_session_expired') {
+      // Both `pds_session_expired` and the plain 401 for a dead app credential.
+      if (res.status === 401) {
         toast.error('Your session expired. Please sign in again to update.');
         return;
       }

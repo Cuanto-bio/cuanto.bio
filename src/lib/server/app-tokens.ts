@@ -28,6 +28,9 @@ export const TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 /** Web sessions, which also bounds the `session` cookie's maxAge. */
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
+/** The cookie that carries a web session's token. */
+export const SESSION_COOKIE = 'session';
+
 /**
  * SHA-256, not a password hash. The stored value protects against a leaked
  * database dump yielding usable credentials; it is not guarding a low-entropy

@@ -26,7 +26,6 @@ test.describe('a cookie naming a DID is not a credential', () => {
   });
 
   test.afterEach(async ({ sql }) => {
-    await sql`DELETE FROM app_tokens WHERE did = ${VICTIM}`;
     await teardownDid(sql, VICTIM);
     await teardownDid(sql, OWNER);
   });

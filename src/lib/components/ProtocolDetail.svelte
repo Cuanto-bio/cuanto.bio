@@ -169,12 +169,14 @@ const followedBy = $derived.by(() => {
 // Distinguishes a dead session from a live one that's simply missing a scope
 // this action needs, since the two need different explanations: "sign in
 // again" reads as untrue when the token still works fine for everything else.
-function authIssueFromBody(body: {
-  sessionExpired?: boolean;
-  permissionRequired?: boolean;
-}): 'expired' | 'permission' | null {
+// Any 401 counts as expired: an expired PDS session and a dead app credential
+// (which carries no `sessionExpired` flag) both need the same sign-in.
+function authIssueFromResponse(
+  status: number,
+  body: { permissionRequired?: boolean },
+): 'expired' | 'permission' | null {
   if (body?.permissionRequired) return 'permission';
-  if (body?.sessionExpired) return 'expired';
+  if (status === 401) return 'expired';
   return null;
 }
 
@@ -216,7 +218,10 @@ async function setFollowing(next: boolean) {
     } else {
       isFollowing = !next;
       followerCount = ogFollowerCount;
-      authIssue = authIssueFromBody(await res.json().catch(() => ({})));
+      authIssue = authIssueFromResponse(
+        res.status,
+        await res.json().catch(() => ({})),
+      );
     }
   } catch {
     // Network failure: roll back rather than leave the button lying.

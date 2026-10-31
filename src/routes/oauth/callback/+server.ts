@@ -5,6 +5,7 @@ import { env as publicEnv } from '$env/dynamic/public';
 import {
   issueToken,
   revokeToken,
+  SESSION_COOKIE,
   SESSION_TTL_MS,
   sweepExpiredTokens,
 } from '$lib/server/app-tokens';
@@ -44,11 +45,11 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
   if (!isNative) {
     // Signing in again replaces the session, so the old token must not stay
     // live for the rest of its 30 days with nothing left pointing at it.
-    const previousToken = cookies.get('session');
+    const previousToken = cookies.get(SESSION_COOKIE);
     if (previousToken) await revokeToken(previousToken);
 
     const { token } = await issueToken(session.did, 'web', SESSION_TTL_MS);
-    cookies.set('session', token, {
+    cookies.set(SESSION_COOKIE, token, {
       httpOnly: true,
       sameSite: 'lax',
       path: '/',

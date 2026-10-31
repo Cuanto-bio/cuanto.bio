@@ -3,10 +3,13 @@ import {
   isBearerHeader,
   resolveBearerDid,
   resolveTokenDid,
+  SESSION_COOKIE,
 } from '$lib/server/app-tokens';
 import logger from '$lib/server/logger';
 
 const log = logger.child({ component: 'request' });
+
+const CREDENTIAL_FREE_PATHS = new Set(['/api/ping', '/auth/signout']);
 
 export const handle: Handle = async ({ event, resolve }) => {
   // Assign the signed in user's DID for every request, from either credential:
@@ -25,10 +28,11 @@ export const handle: Handle = async ({ event, resolve }) => {
   // proxy's Basic auth, say) is ignored and leaves the cookie in charge.
   //
   // /api/ping is skipped because it reports connectivity: a database outage
-  // must not read as being offline.
-  if (event.url.pathname !== '/api/ping') {
+  // must not read as being offline. /auth/signout is skipped because an outage
+  // must not stop it clearing the cookie. Neither one reads locals.did.
+  if (!CREDENTIAL_FREE_PATHS.has(event.url.pathname)) {
     const authorization = event.request.headers.get('authorization');
-    const sessionToken = event.cookies.get('session');
+    const sessionToken = event.cookies.get(SESSION_COOKIE);
     event.locals.did = isBearerHeader(authorization)
       ? await resolveBearerDid(authorization)
       : sessionToken

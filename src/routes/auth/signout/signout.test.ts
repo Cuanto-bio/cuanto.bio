@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
-vi.mock('$lib/server/app-tokens', () => ({ revokeToken: vi.fn() }));
+vi.mock('$lib/server/app-tokens', () => ({
+  revokeToken: vi.fn(),
+  SESSION_COOKIE: 'session',
+}));
+vi.mock('$lib/server/logger', () => ({
+  default: { child: () => ({ warn: vi.fn() }) },
+}));
 
 import { revokeToken } from '$lib/server/app-tokens';
 import { GET } from './+server';
@@ -30,6 +36,16 @@ describe('GET /auth/signout', () => {
     const cookies = makeCookies('tok');
     await signOut(cookies);
     expect(revokeToken).toHaveBeenCalledWith('tok');
+    expect(cookies.delete).toHaveBeenCalledWith('session', { path: '/' });
+    expect(cookies.delete).toHaveBeenCalledWith('did', { path: '/' });
+  });
+
+  // Same rule as the native branch of signOut() in $lib/offline/auth: a failed
+  // revoke must not leave sign out doing nothing.
+  test('still clears cookies when the revoke fails', async () => {
+    vi.mocked(revokeToken).mockRejectedValue(new Error('db down'));
+    const cookies = makeCookies('tok');
+    await signOut(cookies);
     expect(cookies.delete).toHaveBeenCalledWith('session', { path: '/' });
     expect(cookies.delete).toHaveBeenCalledWith('did', { path: '/' });
   });

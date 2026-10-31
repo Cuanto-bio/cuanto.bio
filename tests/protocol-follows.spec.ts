@@ -50,6 +50,33 @@ test('follow button visible when authenticated', async ({
   }
 });
 
+// The page rendered signed in, then the app token died (expired, or "sign out
+// everywhere" from another device), so the 401 carries no PDS session marker.
+test('follow asks the user to sign in when their session is gone', async ({
+  page,
+  sql,
+  context,
+}) => {
+  await context.addCookies([await sessionCookie(DID)]);
+  const { protocolRkey } = await seedProtocol(sql, DID);
+
+  try {
+    await page.goto(`/protocols/${HANDLE}/${protocolRkey}`);
+    const followBtn = page.getByRole('button', {
+      name: 'Follow this protocol',
+    });
+    await expect(followBtn).toBeVisible();
+
+    await sql`UPDATE app_tokens SET revoked_at = now() WHERE did = ${DID}`;
+    await followBtn.click();
+
+    await expect(page.getByText('Session expired')).toBeVisible();
+    await expect(followBtn).toBeVisible();
+  } finally {
+    await teardownDid(sql, DID);
+  }
+});
+
 test('follow flow', async ({ page, sql, context }) => {
   await context.addCookies([await sessionCookie(DID)]);
   const { protocolRkey } = await seedProtocol(sql, DID);

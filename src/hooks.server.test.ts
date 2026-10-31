@@ -10,6 +10,7 @@ vi.mock('$lib/server/app-tokens', async () => {
     isBearerHeader: actual.isBearerHeader,
     resolveBearerDid: vi.fn(),
     resolveTokenDid: vi.fn(),
+    SESSION_COOKIE: actual.SESSION_COOKIE,
   };
 });
 vi.mock('$lib/server/db', () => ({ default: vi.fn() }));
@@ -100,6 +101,15 @@ describe('hooks.server handle — authentication', () => {
     await run({ session: SESSION, path: '/api/ping' });
     expect(resolveTokenDid).not.toHaveBeenCalled();
     expect(resolveBearerDid).not.toHaveBeenCalled();
+  });
+
+  // Signing out has to work during a database outage, so the request must get
+  // as far as the handler that clears the cookie.
+  test('/auth/signout survives a failed session lookup', async () => {
+    vi.mocked(resolveTokenDid).mockRejectedValue(new Error('db down'));
+    await expect(
+      run({ session: SESSION, path: '/auth/signout' }),
+    ).resolves.toBeUndefined();
   });
 
   test('leaves locals.did undefined when neither is present', async () => {

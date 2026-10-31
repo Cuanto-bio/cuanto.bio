@@ -25,6 +25,7 @@ vi.mock('$lib/server/app-tokens', () => ({
   issueToken: mocks.issueToken,
   revokeToken: mocks.revokeToken,
   sweepExpiredTokens: mocks.sweepExpiredTokens,
+  SESSION_COOKIE: 'session',
   SESSION_TTL_MS: 30 * 24 * 60 * 60 * 1000,
 }));
 vi.mock('$lib/server/db/users', () => ({ insertUser: vi.fn() }));
