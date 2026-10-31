@@ -20,7 +20,7 @@ environment:
   # Must track the @playwright/test version actually installed, or the browsers
   # baked into the image will not match what the npm package expects. Check with
   # `pnpm exec playwright --version` after any Playwright bump.
-  RUNNER_IMAGE: "mcr.microsoft.com/playwright:v1.59.1-noble"
+  RUNNER_IMAGE: "mcr.microsoft.com/playwright:v1.63.0-noble"
   # Same image compose.yml uses locally. PostGIS, not plain Postgres:
   # scripts/setup-test-db.ts does CREATE EXTENSION postgis.
   DB_IMAGE: "postgis/postgis:16-3.4"

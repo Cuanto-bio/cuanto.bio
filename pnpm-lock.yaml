@@ -9,9 +9,7 @@ overrides:
   postcss@<8.5.10: '>=8.5.10'
 
 patchedDependencies:
-  '@capgo/background-geolocation':
-    hash: a14a3000031ce105f43795af9ab5d9f3032108dd7c789a5db888c5d8e3561bfe
-    path: patches/@capgo__background-geolocation.patch
+  '@capgo/background-geolocation': a14a3000031ce105f43795af9ab5d9f3032108dd7c789a5db888c5d8e3561bfe
 
 importers:
 
@@ -118,7 +116,7 @@ importers:
         specifier: ^1.17.0
         version: 1.17.0(svelte@5.55.5)
       '@playwright/test':
-        specifier: latest
+        specifier: 1.63.0
         version: 1.63.0
       '@sveltejs/adapter-node':
         specifier: ^5.5.4
