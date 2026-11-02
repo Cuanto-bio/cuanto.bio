@@ -3,72 +3,51 @@ when:
   - event: ["push", "manual"]
     branch: ["main"]
 
-engine: microvm
-image: nixos
-
-# No docker needed here: git log, tang, and curl/jq all run directly on the
-# guest, unlike test.yml/release-android.yml which need Playwright/Android
-# images.
+# nixery pulls an image built to order from the dependency list below, the
+# same engine tg's own CI uses to build itself. We need nix (to build tg from
+# its flake), git (to read the triggering commit), and jq (to parse tg's
+# --json output).
+engine: nixery
 dependencies:
-  - git
-  - curl
-  - jq
-  - go
+  nixpkgs:
+    - nix
+    - git
+    - jq
 
 environment:
-  # Same PDS and identity release-android.yml authenticates as to publish
-  # artifacts. That account owns cuanto.bio/cuanto.bio, so it has authority to
-  # close its own issues; ATP_APP_PASSWORD is the same secret already set
-  # under Settings -> Secrets for that workflow.
-  PDS: "https://tngl.sh"
+  # cuanto.bio owns cuanto.bio/cuanto.bio, so it has authority to close its own
+  # issues. ATP_APP_PASSWORD is the same secret release-android.yml uses, set
+  # under Settings -> Secrets; it is injected here, not declared in this block.
   ATP_IDENTIFIER: "cuanto.bio"
 
 steps:
-  # tang (tangled.org/onev.cat/tang) ships no Linux binary and isn't in
-  # nixpkgs, so it's built from source. Only `tang issue view` is used below,
-  # an anonymous AppView read that needs no session. `tang issue close` is
-  # deliberately NOT used: its session store is OS-keyring only
-  # (zalando/go-keyring, no file fallback, no env var or flag escape hatch),
-  # and this guest has no D-Bus secret-service daemon, so `tang auth login`
-  # would read the piped app password fine and then fail saving the session.
-  - name: "Build tang"
+  # Tangled migrated issues to the org.tangled.* lexicons; the old sh.tangled.*
+  # records this workflow used to write by hand are now ignored by the AppView.
+  # Rather than hand-encode the new record shapes (and break again on the next
+  # schema change), we drive the maintained tg CLI, which owns the lexicon
+  # details. tg ships no release binary, so, like the old `tang` step, it is
+  # built from source -- here via its own nix flake, which pins the Go toolchain
+  # so the guest's version can't break the build.
+  - name: "Build tg"
     command: |
       set -euo pipefail
-      # nixpkgs' generated /etc/bash_logout guards its own re-entry with:
-      #   if [ -n "$__ETC_BASHLOGOUT_SOURCED" ] || [ -n "$NOSYSBASHLOGOUT" ]; ...
-      # Under our set -u, the bare $__ETC_BASHLOGOUT_SOURCED read on the FIRST
-      # clause is fatal the moment this step's login shell exits -- and since
-      # that happens before `||` ever reaches the second clause, setting
-      # NOSYSBASHLOGOUT (tried first, didn't work) can't help: the crash
-      # happens before it would even be consulted. Under set -e that becomes
-      # the shell's real exit status, silently replacing our script's own
-      # successful exit with a spurious step failure. Pre-seeding the actual
-      # variable that's read first (bash-hackers' "allow single unbound
-      # variable" trick) sidesteps it directly, and short-circuits `||`
-      # before NOSYSBASHLOGOUT would matter anyway.
-      export __ETC_BASHLOGOUT_SOURCED=1
-      workspace="$PWD"
-      git clone --depth 1 https://tangled.org/onev.cat/tang /tmp/tang-src
-      mkdir -p "$workspace/.ci-tools"
-      # CGO_ENABLED=0: nixpkgs' go defaults to cgo on, which needs gcc just to
-      # build the always-linked runtime/cgo package -- even though nothing we
-      # actually run (tang issue view) touches cgo. Rather than add a whole C
-      # toolchain to `dependencies:`, build fully static instead.
-      (cd /tmp/tang-src && CGO_ENABLED=0 go build -o "$workspace/.ci-tools/tang" ./cmd/tang)
+      nix --extra-experimental-features 'nix-command flakes' build \
+        'git+https://tangled.org/aly.codes/tg#tg' --out-link /tmp/tg
 
   - name: "Close issues referenced in the last commit"
     command: |
-      # Ensure errors, unset variable reads, and mid-pipe failures all cause the
-      # entire script to fail
+      # Ensure errors, unset variable reads, and mid-pipe failures all fail the
+      # whole script.
       set -euo pipefail
-      # Same /etc/bash_logout workaround as "Build tang" above.
-      export __ETC_BASHLOGOUT_SOURCED=1
+      tg=/tmp/tg/bin/tg
+      repo="cuanto.bio/cuanto.bio"
 
       # GitHub-style closing keywords: "Closes #12", "fixed #7", "Resolves: #3".
-      # Push-triggered workflows only get TANGLED_SHA, the tip commit -- no
-      # before/after range -- so a multi-commit push only has its tip commit
-      # scanned. Same as GitHub for a squash-merged PR; a direct multi-commit
-      # push can bury a closing keyword mid-stack and it won't be seen.
+      # Push-triggered workflows only get TANGLED_SHA (the tip commit), no
+      # before/after range, so a multi-commit push only has its tip scanned --
+      # same as GitHub for a squash-merged PR. In the new system the issue
+      # number IS the record key (org.tangled.track.ticket/<n>), so a scanned
+      # "#<n>" is passed straight to tg with no number-to-key lookup.
       msg=$(git log -1 --format=%B "$TANGLED_SHA")
       # grep exits 1 on no match, and pipefail is on: `|| true` turns "found
       # nothing" into an empty $refs instead of aborting the step.
@@ -82,129 +61,36 @@ steps:
         exit 0
       fi
 
-      session=$(curl -fsS -X POST "$PDS/xrpc/com.atproto.server.createSession" \
-        -H 'Content-Type: application/json' \
-        -d "$(jq -n --arg id "$ATP_IDENTIFIER" --arg pw "$ATP_APP_PASSWORD" \
-                 '{identifier:$id, password:$pw}')")
-      jwt=$(printf '%s' "$session" | jq -r .accessJwt)
-      did=$(printf '%s' "$session" | jq -r .did)
+      # Non-interactive login. --insecure writes credentials to a file
+      # (~/.local/share/tg/credentials.json) instead of the system keyring, so
+      # the session survives into the close/comment calls below -- the guest has
+      # no keyring daemon, which is exactly why the old workflow couldn't use
+      # the CLI to close and fell back to raw curl.
+      printf '%s' "$ATP_APP_PASSWORD" \
+        | "$tg" auth login "$ATP_IDENTIFIER" --insecure --password-stdin
 
-      # Resolves a DID to its PDS base URL: did:plc via the PLC directory,
-      # did:web via its own domain's well-known document. Needed below
-      # because the account that last closed/reopened an issue (e.g. a
-      # repo collaborator, via the Tangled web UI) isn't necessarily
-      # $ATP_IDENTIFIER. Every curl here is best-effort: on any failure it
-      # falls through to empty output rather than aborting the step, so a
-      # transient lookup failure just means we skip the idempotency check
-      # and close the issue anyway, same as if this function didn't exist.
-      resolve_pds() {
-        case "$1" in
-          did:plc:*)
-            curl -fsS "https://plc.directory/$1" \
-              | jq -r '.service[]? | select(.id == "#atproto_pds") | .serviceEndpoint' \
-              || true
-            ;;
-          did:web:*)
-            domain=$(printf '%s' "$1" | sed 's/^did:web://')
-            curl -fsS "https://$domain/.well-known/did.json" \
-              | jq -r '.service[]? | select(.id == "#atproto_pds") | .serviceEndpoint' \
-              || true
-            ;;
-        esac
-      }
+      commit_url="https://tangled.org/$repo/commit/$TANGLED_SHA"
 
       for n in $refs; do
-        # Resolves the AppView-only issue number to a PDS-native AT URI;
-        # needs no session (see "Build tang" above).
-        view=$(.ci-tools/tang issue view "$n" -R cuanto.bio/cuanto.bio --json)
-        uri=$(printf '%s' "$view" | jq -r '.uri // empty')
-        cid=$(printf '%s' "$view" | jq -r '.cid // empty')
+        # tg's view reports the issue's real state (unlike the old tang, whose
+        # numeric view always said "open"), so this is a reliable idempotency
+        # check -- closing an already-closed issue would just append a
+        # redundant state record.
+        state=$("$tg" issue view "$n" -R "$repo" --json 2>/dev/null \
+          | jq -r '.state // empty' || true)
 
-        if [ -z "$uri" ]; then
+        if [ -z "$state" ]; then
           echo "::warning::commit $TANGLED_SHA references #$n, but it did not resolve" >&2
           continue
         fi
-
-        # tang's own numeric `issue view` never reports real state (always
-        # "open" -- confirmed by reading its source, not documented), so
-        # ask Constellation for the most recent sh.tangled.repo.issue.state
-        # record targeting this issue and read its actual state. This is a
-        # cruft-avoidance measure, not a correctness one: Tangled's AppView
-        # applies state records as an unconditional upsert, so closing an
-        # already-closed issue is harmless either way, just an extra
-        # permanent record sitting in the PDS for no visible effect.
-        latest=$(curl -fsS -G "https://constellation.microcosm.blue/links" \
-          --data-urlencode "target=$uri" \
-          --data-urlencode "collection=sh.tangled.repo.issue.state" \
-          --data-urlencode "path=.issue" \
-          --data-urlencode "limit=1" \
-          --data-urlencode "reverse=true" || echo '{}')
-        state_did=$(printf '%s' "$latest" | jq -r '.linking_records[0].did // empty')
-        state_rkey=$(printf '%s' "$latest" | jq -r '.linking_records[0].rkey // empty')
-
-        current_state=""
-        if [ -n "$state_did" ] && [ -n "$state_rkey" ]; then
-          state_pds=$(resolve_pds "$state_did")
-          if [ -n "$state_pds" ]; then
-            state_record=$(curl -fsS -G "$state_pds/xrpc/com.atproto.repo.getRecord" \
-              --data-urlencode "repo=$state_did" \
-              --data-urlencode "collection=sh.tangled.repo.issue.state" \
-              --data-urlencode "rkey=$state_rkey" || echo '{}')
-            current_state=$(printf '%s' "$state_record" | jq -r '.value.state // empty')
-          fi
-        fi
-        if [ "$current_state" = "sh.tangled.repo.issue.state.closed" ]; then
-          echo "Issue #$n is already closed"
+        if [ "$state" != "open" ]; then
+          echo "Issue #$n is already $state"
           continue
         fi
 
-        # Closing is an append, not an edit: a new sh.tangled.repo.issue.state
-        # record pointing at the issue.
-        curl -fsS -X POST "$PDS/xrpc/com.atproto.repo.createRecord" \
-          -H "Authorization: Bearer $jwt" \
-          -H 'Content-Type: application/json' \
-          -d "$(jq -n \
-                  --arg repo "$did" \
-                  --arg issue "$uri" \
-                  --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-                  '{repo:$repo, collection:"sh.tangled.repo.issue.state",
-                    record:{"$type":"sh.tangled.repo.issue.state",
-                            issue:$issue, state:"sh.tangled.repo.issue.state.closed",
-                            createdAt:$now}}')" \
-          > /dev/null
-
-        # Leave a comment pointing at the commit that closed it: Tangled
-        # doesn't linkify a bare hash in issue text, so this is a full URL.
-        # Comments live in sh.tangled.feed.comment now, not
-        # sh.tangled.repo.issue.comment: the old collection is still a
-        # defined lexicon (the state-closing record above still works), but
-        # the AppView no longer renders new records posted to it -- confirmed
-        # against the current lexicon source and two independent third-party
-        # SDKs that already build against sh.tangled.feed.comment, after a
-        # comment posted to the old collection here didn't show up on the
-        # issue page. Its "subject" is a com.atproto.repo.strongRef, so it
-        # needs the issue's cid, not just its uri.
-        commit_url="https://tangled.org/cuanto.bio/cuanto.bio/commit/$TANGLED_SHA"
-        if [ -n "$cid" ]; then
-          curl -fsS -X POST "$PDS/xrpc/com.atproto.repo.createRecord" \
-            -H "Authorization: Bearer $jwt" \
-            -H 'Content-Type: application/json' \
-            -d "$(jq -n \
-                    --arg repo "$did" \
-                    --arg issueUri "$uri" \
-                    --arg issueCid "$cid" \
-                    --arg body "Closed in $commit_url" \
-                    --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-                    '{repo:$repo, collection:"sh.tangled.feed.comment",
-                      record:{"$type":"sh.tangled.feed.comment",
-                              subject:{uri:$issueUri, cid:$issueCid},
-                              body:{"$type":"sh.tangled.markup.markdown",
-                                    text:$body, original:$body},
-                              createdAt:$now}}')" \
-            > /dev/null
-          echo "Closed issue #$n ($uri), commented with $commit_url"
-        else
-          echo "::warning::closed issue #$n ($uri) but its cid didn't" \
-               "resolve, so no comment was left" >&2
-        fi
+        # Comment first (pointing at the closing commit), then close. Tangled
+        # doesn't linkify a bare hash, so the comment carries the full URL.
+        "$tg" issue comment "$n" -R "$repo" --body "Closed in $commit_url"
+        "$tg" issue close "$n" -R "$repo"
+        echo "Closed issue #$n, commented with $commit_url"
       done
