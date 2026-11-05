@@ -45,6 +45,19 @@ export const GET: RequestHandler = async ({ url }) => {
     error(422, 'start must not be after end');
   }
 
+  const incidentalOffsetParam = url.searchParams.get('incidentalOffset');
+  let incidentalOffset = 0;
+  if (incidentalOffsetParam !== null) {
+    incidentalOffset = Number(incidentalOffsetParam);
+    if (
+      !Number.isFinite(incidentalOffset) ||
+      !Number.isInteger(incidentalOffset) ||
+      incidentalOffset < 0
+    ) {
+      error(422, 'incidentalOffset must be a non-negative integer');
+    }
+  }
+
   const northParam = url.searchParams.get('bboxNorth');
   const southParam = url.searchParams.get('bboxSouth');
   const eastParam = url.searchParams.get('bboxEast');
@@ -101,6 +114,7 @@ export const GET: RequestHandler = async ({ url }) => {
     end,
     bbox,
     surveyedBy: surveyedByParam ?? undefined,
+    incidentalOffset,
   });
   return json(stats);
 };

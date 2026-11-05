@@ -1,5 +1,5 @@
 import { nice, ticks } from 'd3-array';
-import type { WeeklyPoint } from '$lib/server/db/stats';
+import type { WeeklyPoint, WeeklyTotalPoint } from '$lib/server/db/stats';
 
 // The largest weekly mean across every series in a table, used as the shared
 // ceiling so bar heights are comparable from row to row. Without this each
@@ -23,6 +23,12 @@ export function formatMean(mean: number): string {
   return Number.isInteger(mean) ? String(mean) : mean.toFixed(2);
 }
 
+// Totals are counts, so they are usually integers, but the same formatting
+// rule keeps fractional postgres results readable.
+export function formatTotal(total: number): string {
+  return Number.isInteger(total) ? String(total) : total.toFixed(2);
+}
+
 // One sentence describing the whole series, for readers who get the chart as a
 // single image rather than as ten bars. Shared so the table sparkbar, the
 // drill-in chart, and the button that opens it all describe a row identically.
@@ -38,6 +44,34 @@ export function seriesSummary(points: WeeklyPoint[]): string {
     `averaging ${formatMean(mean)}, ranging ${formatMean(Math.min(...means))} ` +
     `to ${formatMean(Math.max(...means))}, across ` +
     `${surveyed.length} surveyed weeks`
+  );
+}
+
+export function totalSeriesMax(
+  weekly: Record<string, WeeklyTotalPoint[]> | undefined,
+): number {
+  if (!weekly) return 0;
+  let max = 0;
+  for (const points of Object.values(weekly)) {
+    for (const point of points) {
+      if (point.totalCount > max) max = point.totalCount;
+    }
+  }
+  return max;
+}
+
+export function totalSeriesSummary(points: WeeklyTotalPoint[]): string {
+  const surveyed = points.filter((p) => p.surveyCount > 0);
+  if (surveyed.length === 0) {
+    return `No surveys in the last ${points.length} weeks`;
+  }
+  const totals = surveyed.map((p) => p.totalCount);
+  const total = totals.reduce((a, b) => a + b, 0);
+  return (
+    `Total count over the last ${points.length} weeks: ${formatTotal(total)}, ` +
+    `ranging ${formatTotal(Math.min(...totals))} ` +
+    `to ${formatTotal(Math.max(...totals))}, across ` +
+    `${surveyed.length} weeks with observations`
   );
 }
 

@@ -342,17 +342,6 @@ export async function seedIncidentalOccurrence(
 ): Promise<{ occUri: string }> {
   const occRkey = `testinc${Date.now()}${Math.floor(Math.random() * 1000)}`;
   const occUri = `at://${did}/bio.lexicons.temp.v0-1.occurrence/${occRkey}`;
-  const occRecord = {
-    $type: 'bio.lexicons.temp.v0-1.occurrence',
-    eventID: surveyUri,
-    taxonID,
-    organismQuantity: '1',
-    organismQuantityType: 'individuals',
-  };
-  await sql`
-    INSERT INTO occurrences (at_uri, did, rkey, survey_uri, record, indexed_at)
-    VALUES (${occUri}, ${did}, ${occRkey}, ${surveyUri}, ${sql.json(occRecord)}, now())
-  `;
 
   const identRkey = `testident${Date.now()}${Math.floor(Math.random() * 1000)}`;
   const identUri = `at://${did}/bio.lexicons.temp.v0-1.identification/${identRkey}`;
@@ -365,6 +354,20 @@ export async function seedIncidentalOccurrence(
     taxonID,
     createdAt: new Date().toISOString(),
   };
+
+  const occRecord = {
+    $type: 'bio.lexicons.temp.v0-1.occurrence',
+    eventID: surveyUri,
+    taxonID,
+    organismQuantity: '1',
+    organismQuantityType: 'individuals',
+    acceptedIdentificationID: { uri: identUri, cid: FAKE_CID },
+  };
+  await sql`
+    INSERT INTO occurrences (at_uri, did, rkey, survey_uri, record, indexed_at)
+    VALUES (${occUri}, ${did}, ${occRkey}, ${surveyUri}, ${sql.json(occRecord)}, now())
+  `;
+
   await sql`
     INSERT INTO identifications (at_uri, did, rkey, occurrence_uri, record, indexed_at)
     VALUES (${identUri}, ${did}, ${identRkey}, ${occUri}, ${sql.json(identRecord)}, now())

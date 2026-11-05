@@ -42,7 +42,7 @@ export async function getProtocolActivity(
   targetUris: string[],
 ): Promise<ProtocolActivity> {
   const [stats, recentSurveys, lastSurveyRows] = await Promise.all([
-    getProtocolStats({ protocolUris: [protocolUri] }),
+    getProtocolStats({ protocolUris: [protocolUri], includeTaxa: false }),
     getSurveysPage(RECENT_SURVEY_LIMIT, 0, { protocolUris: [protocolUri] }),
     getLastSurveyByTargetUris(targetUris),
   ]);

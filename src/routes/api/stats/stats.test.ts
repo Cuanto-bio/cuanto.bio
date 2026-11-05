@@ -26,6 +26,9 @@ const fakeStats = {
   targets: [],
   targetWeekly: {},
   taxonWeekly: {},
+  incidentals: [],
+  incidentalTaxonCount: 0,
+  incidentalWeekly: {},
 };
 
 async function callGet(search: string): Promise<Response> {
@@ -121,6 +124,27 @@ describe('GET /api/stats — validation', () => {
     const resp = await callGet('?start=2026-06-01T00:00:00Z');
     expect(resp.status).toBe(422);
   });
+
+  test('returns 422 when incidentalOffset is negative', async () => {
+    const resp = await callGet(
+      `?protocols=${PROTOCOL_URI}&incidentalOffset=-1`,
+    );
+    expect(resp.status).toBe(422);
+  });
+
+  test('returns 422 when incidentalOffset is not a valid integer', async () => {
+    const resp = await callGet(
+      `?protocols=${PROTOCOL_URI}&incidentalOffset=abc`,
+    );
+    expect(resp.status).toBe(422);
+  });
+
+  test('returns 422 when incidentalOffset has a fractional part', async () => {
+    const resp = await callGet(
+      `?protocols=${PROTOCOL_URI}&incidentalOffset=1.5`,
+    );
+    expect(resp.status).toBe(422);
+  });
 });
 
 describe('GET /api/stats — success', () => {
@@ -182,6 +206,20 @@ describe('GET /api/stats — success', () => {
     await callGet(`?protocols=${PROTOCOL_URI}`);
     expect(getProtocolStats).toHaveBeenCalledWith(
       expect.objectContaining({ surveyedBy: undefined }),
+    );
+  });
+
+  test('passes incidentalOffset to getProtocolStats when valid', async () => {
+    await callGet(`?protocols=${PROTOCOL_URI}&incidentalOffset=1000`);
+    expect(getProtocolStats).toHaveBeenCalledWith(
+      expect.objectContaining({ incidentalOffset: 1000 }),
+    );
+  });
+
+  test('passes incidentalOffset 0 by default', async () => {
+    await callGet(`?protocols=${PROTOCOL_URI}`);
+    expect(getProtocolStats).toHaveBeenCalledWith(
+      expect.objectContaining({ incidentalOffset: 0 }),
     );
   });
 

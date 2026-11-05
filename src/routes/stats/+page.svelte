@@ -8,6 +8,7 @@ import ProtocolAutocomplete, {
 import SparkbarDialog from '$lib/components/SparkbarDialog.svelte';
 import SparkbarInfo from '$lib/components/SparkbarInfo.svelte';
 import Taxon from '$lib/components/Taxon.svelte';
+import TotalSparkbar from '$lib/components/TotalSparkbar.svelte';
 import UserAutocomplete, {
   type UserResult,
 } from '$lib/components/UserAutocomplete.svelte';
@@ -18,7 +19,7 @@ import * as Table from '$lib/components/ui/table';
 import * as Tabs from '$lib/components/ui/tabs';
 import type { Bbox } from '$lib/map/locationGeometry';
 import type { StatsResult } from '$lib/server/db/stats';
-import { seriesMax } from '$lib/sparkbar';
+import { seriesMax, totalSeriesMax } from '$lib/sparkbar';
 import type { PageData } from './$types';
 
 let { data }: { data: PageData } = $props();
@@ -35,6 +36,9 @@ let surveyedBy = $state<{ did: string; handle: string } | null>(
 let loading = $state(false);
 let errorMsg = $state<string | null>(null);
 let stats = $state<StatsResult | null>(null);
+let loadedIncidentals = $state<StatsResult['incidentals']>([]);
+let loadedIncidentalWeekly = $state<StatsResult['incidentalWeekly']>({});
+let loadingMoreIncidentals = $state(false);
 let mounted = $state(false);
 
 function addProtocol(result: ProtocolResult) {
@@ -50,11 +54,7 @@ function selectSurveyor(user: UserResult) {
   surveyedBy = user;
 }
 
-async function loadStats() {
-  loading = true;
-  errorMsg = null;
-  stats = null;
-
+function statsSearchParams(includeOffset = false): URLSearchParams {
   const params = new URLSearchParams();
   if (selectedProtocols.length > 0) {
     params.set('protocols', selectedProtocols.map((p) => p.atUri).join(','));
@@ -68,8 +68,20 @@ async function loadStats() {
     params.set('bboxWest', bbox.west);
   }
   if (surveyedBy) params.set('surveyedBy', surveyedBy.did);
+  if (includeOffset) {
+    params.set('incidentalOffset', String(loadedIncidentals.length));
+  }
+  return params;
+}
 
-  const resp = await fetch(`/api/stats?${params}`);
+async function loadStats() {
+  loading = true;
+  errorMsg = null;
+  stats = null;
+  loadedIncidentals = [];
+  loadedIncidentalWeekly = {};
+
+  const resp = await fetch(`/api/stats?${statsSearchParams()}`);
   if (!resp.ok) {
     const body = (await resp.json().catch(() => ({}))) as { error?: string };
     errorMsg = body.error ?? 'Something went wrong. Please try again.';
@@ -78,7 +90,35 @@ async function loadStats() {
   }
 
   stats = (await resp.json()) as StatsResult;
+  loadedIncidentals = stats.incidentals;
+  loadedIncidentalWeekly = stats.incidentalWeekly;
   loading = false;
+}
+
+async function loadMoreIncidentals() {
+  if (!stats || loadedIncidentals.length >= stats.incidentalTaxonCount) return;
+  loadingMoreIncidentals = true;
+  const currentStats = stats;
+
+  const resp = await fetch(`/api/stats?${statsSearchParams(true)}`);
+  if (!resp.ok) {
+    const body = (await resp.json().catch(() => ({}))) as { error?: string };
+    errorMsg = body.error ?? 'Something went wrong. Please try again.';
+    loadingMoreIncidentals = false;
+    return;
+  }
+
+  const next = (await resp.json()) as StatsResult;
+  if (stats !== currentStats) {
+    loadingMoreIncidentals = false;
+    return;
+  }
+  loadedIncidentals = [...loadedIncidentals, ...next.incidentals];
+  loadedIncidentalWeekly = {
+    ...loadedIncidentalWeekly,
+    ...next.incidentalWeekly,
+  };
+  loadingMoreIncidentals = false;
 }
 
 $effect(() => {
@@ -101,7 +141,12 @@ $effect(() => {
 });
 
 $effect(() => {
-  if (selectedProtocols.length === 0 && !surveyedBy) {
+  const hasProtocols = selectedProtocols.length > 0;
+  const hasSurveyor = !!surveyedBy;
+  const start = startDate;
+  const end = endDate;
+  const box = bbox;
+  if (!hasProtocols && !hasSurveyor) {
     stats = null;
     errorMsg = null;
     return;
@@ -115,9 +160,10 @@ onMount(() => {
 
 // One ceiling per series type so bar heights compare across rows. Taxa share a
 // single max across both the Species and Taxa tabs, so a taxon does not change
-// height when you switch between them.
+// height when you switch between them. Incidentals use their own totals scale.
 const taxonSparkbarMax = $derived(seriesMax(stats?.taxonWeekly));
 const targetSparkbarMax = $derived(seriesMax(stats?.targetWeekly));
+const incidentalSparkbarMax = $derived(totalSeriesMax(loadedIncidentalWeekly));
 
 function surveysUrl(extraParams: Record<string, string> = {}): string {
   const p = new URLSearchParams({
@@ -195,6 +241,74 @@ function surveysUrl(extraParams: Record<string, string> = {}): string {
       {/each}
     </Table.Body>
   </Table.Root>
+{:else}
+  <p class="text-sm text-muted-foreground">{emptyMessage}</p>
+{/if}
+{/snippet}
+
+{#snippet incidentalTable(
+  incidentals: StatsResult['incidentals'],
+  emptyMessage: string,
+)}
+{#if incidentals.length > 0}
+  <Table.Root>
+    <Table.Header>
+      <Table.Row>
+        <Table.Head>Scientific Name</Table.Head>
+        <Table.Head class="whitespace-nowrap">
+          Trend
+          <SparkbarInfo scope="taxon" />
+        </Table.Head>
+        <Table.Head class="text-right">Surveys</Table.Head>
+        <Table.Head class="text-right">Count</Table.Head>
+      </Table.Row>
+    </Table.Header>
+    <Table.Body>
+      {#each incidentals as taxon (taxon.taxonId)}
+        {@const weekly = loadedIncidentalWeekly[taxon.taxonId]}
+        <Table.Row>
+          <Table.Cell>
+            <a
+              href={taxon.taxonId}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="hover:underline"
+            >
+              <Taxon taxon={{
+                scientificName: taxon.scientificName ?? taxon.taxonId,
+                taxonRank: taxon.taxonRank ?? undefined,
+              }} />
+            </a>
+          </Table.Cell>
+          <Table.Cell>
+            {#if weekly}
+              <TotalSparkbar points={weekly} max={incidentalSparkbarMax} />
+            {:else}
+              <span class="text-muted-foreground">—</span>
+            {/if}
+          </Table.Cell>
+          <Table.Cell class="text-right">
+            <p><a href={surveysUrl({ taxonID: taxon.taxonId })}>
+              {taxon.surveyCount}
+            </a></p>
+          </Table.Cell>
+          <Table.Cell class="text-right">{taxon.totalCount}</Table.Cell>
+        </Table.Row>
+      {/each}
+    </Table.Body>
+  </Table.Root>
+  {#if stats && loadedIncidentals.length < stats.incidentalTaxonCount}
+    <div class="mt-4">
+      <button
+        type="button"
+        class="text-sm text-primary hover:underline disabled:opacity-50"
+        onclick={loadMoreIncidentals}
+        disabled={loadingMoreIncidentals}
+      >
+        {loadingMoreIncidentals ? 'Loading…' : 'Show more incidentals'}
+      </button>
+    </div>
+  {/if}
 {:else}
   <p class="text-sm text-muted-foreground">{emptyMessage}</p>
 {/if}
@@ -318,12 +432,13 @@ function surveysUrl(extraParams: Record<string, string> = {}): string {
     <p class="text-sm text-destructive">{errorMsg}</p>
   {:else if stats}
     {@const speciesTaxa = stats.taxa.filter((t) => t.taxonRank === 'species')}
-    <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
       {@render statCard(stats.surveyCount, "Surveys", {url: surveysUrl()})}
       {@render statCard(speciesTaxa.length, "Species")}
       {@render statCard(stats.taxa.length, "Taxa counted")}
       {@render statCard(stats.distinctTargetCount, "Targets counted")}
-      {@render statCard(stats.totalIndividuals, "Individuals", {class: "col-span-2 sm:col-span-1"})}
+      {@render statCard(stats.incidentalTaxonCount, "Incidentals")}
+      {@render statCard(stats.totalIndividuals, "Individuals")}
     </div>
 
     <Tabs.Root value="species">
@@ -331,6 +446,7 @@ function surveysUrl(extraParams: Record<string, string> = {}): string {
         <Tabs.Trigger value="species">Species ({speciesTaxa.length})</Tabs.Trigger>
         <Tabs.Trigger value="taxa">Taxa ({stats.taxa.length})</Tabs.Trigger>
         <Tabs.Trigger value="targets">Targets ({stats.targets.length})</Tabs.Trigger>
+        <Tabs.Trigger value="incidentals">Incidentals ({stats.incidentalTaxonCount})</Tabs.Trigger>
       </Tabs.List>
 
       <Tabs.Content value="species" class="mt-4">
@@ -401,6 +517,13 @@ function surveysUrl(extraParams: Record<string, string> = {}): string {
         {:else}
           <p class="text-sm text-muted-foreground">No target data for the selected filters.</p>
         {/if}
+      </Tabs.Content>
+
+      <Tabs.Content value="incidentals" class="mt-4">
+        {@render incidentalTable(
+          loadedIncidentals,
+          'No incidental data for the selected filters.',
+        )}
       </Tabs.Content>
     </Tabs.Root>
   {/if}

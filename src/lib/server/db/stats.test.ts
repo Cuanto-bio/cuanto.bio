@@ -14,11 +14,17 @@ vi.mock('$lib/server/db', () => {
 import sql from '$lib/server/db';
 import {
   densifyWeekly,
+  densifyWeeklyTotals,
   getProtocolStats,
+  INCIDENTAL_PAGE_SIZE,
   SPARKBAR_WEEKS,
   startOfWeekUtc,
   weekStartKeys,
 } from './stats';
+
+// biome-ignore lint/suspicious/noExplicitAny: sql mock needs any cast
+const sqlMock = vi.mocked(sql as any);
+let resultQueue: unknown[] = [];
 
 const PROTOCOL_URI = 'at://did:test:abc/bio.cuanto.surveyProtocol/proto1';
 
@@ -46,31 +52,62 @@ const targetRow = {
   survey_count: 2,
 };
 
+const incidentalRow = {
+  taxon_id: 'https://www.inaturalist.org/taxa/99999',
+  scientific_name: 'Myotis lucifugus',
+  taxon_rank: 'species',
+  total_count: 50,
+  survey_count: 1,
+  total_taxon_count: 1,
+};
+
 // The implementation creates sql fragments (for conditional clauses and the
-// shared CTE/expression) before running the five main queries. Without optional
-// params: 7 fragment calls + 5 main = 12. With bbox: 8 fragment calls + 5 main
-// = 13. Each call to sql() is counted by the mock.
+// shared CTE/expression) before running the main queries. Without optional
+// params: 7 fragment calls + 7 main = 14. With bbox: 8 fragment calls + 7 main
+// = 15. With includeTaxa false: 7 fragment calls + 3 main = 10.
 const FRAGMENT_CALLS_BASE = 7; // startFilter, endFilter, bboxSurveyFilter (empty),
 // didFilter (empty), protocolFilter, binned, sum
 const FRAGMENT_CALLS_BBOX = 8; // the above plus bboxEnvelope
 
-function setupMockWithData(extraFragments = 0) {
+function setupMockWithData(
+  opts: {
+    extraFragments?: number;
+    includeTaxa?: boolean;
+    scalar?: typeof scalarRow;
+    taxon?: typeof taxonRow;
+    target?: typeof targetRow;
+    incidentalRows?: unknown[];
+    incidentalWeeklyRows?: unknown[];
+  } = {},
+) {
+  const {
+    extraFragments = 0,
+    includeTaxa = true,
+    scalar = scalarRow,
+    taxon = taxonRow,
+    target = targetRow,
+    incidentalRows = [],
+    incidentalWeeklyRows = [],
+  } = opts;
   const totalFragments = FRAGMENT_CALLS_BASE + extraFragments;
-  // biome-ignore lint/suspicious/noExplicitAny: sql mock needs any cast
-  let mock = vi.mocked(sql as any);
   for (let i = 0; i < totalFragments; i++) {
-    mock = mock.mockResolvedValueOnce([]);
+    resultQueue.push([]);
   }
-  mock
-    .mockResolvedValueOnce([scalarRow])
-    .mockResolvedValueOnce([taxonRow])
-    .mockResolvedValueOnce([targetRow])
-    .mockResolvedValueOnce([])
-    .mockResolvedValueOnce([]);
+  resultQueue.push([scalar]);
+  if (includeTaxa) {
+    resultQueue.push([taxon], [target], [], [], incidentalRows);
+    // Pushed last because the weekly query runs after the main Promise.all
+    // and only when the returned incidental page has taxa.
+    resultQueue.push(incidentalWeeklyRows);
+  } else {
+    resultQueue.push([target], []);
+  }
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resultQueue = [];
+  sqlMock.mockImplementation(() => Promise.resolve(resultQueue.shift() ?? []));
 });
 
 describe('getProtocolStats', () => {
@@ -111,6 +148,25 @@ describe('getProtocolStats', () => {
       totalCount: 4,
       surveyCount: 2,
     });
+    expect(result.incidentals).toEqual([]);
+    expect(result.incidentalTaxonCount).toBe(0);
+    expect(result.incidentalWeekly).toEqual({});
+  });
+
+  test('returns incidentals with correct shape and count', async () => {
+    setupMockWithData({
+      incidentalRows: [incidentalRow],
+    });
+    const result = await getProtocolStats({ protocolUris: [PROTOCOL_URI] });
+    expect(result.incidentals).toHaveLength(1);
+    expect(result.incidentals[0]).toEqual({
+      taxonId: 'https://www.inaturalist.org/taxa/99999',
+      scientificName: 'Myotis lucifugus',
+      taxonRank: 'species',
+      totalCount: 50,
+      surveyCount: 1,
+    });
+    expect(result.incidentalTaxonCount).toBe(1);
   });
 
   test('returns zeroed result when queries return no rows', async () => {
@@ -122,6 +178,9 @@ describe('getProtocolStats', () => {
     expect(result.totalIndividuals).toBe(0);
     expect(result.taxa).toEqual([]);
     expect(result.targets).toEqual([]);
+    expect(result.incidentals).toEqual([]);
+    expect(result.incidentalTaxonCount).toBe(0);
+    expect(result.incidentalWeekly).toEqual({});
   });
 
   test('accepts optional start and end dates without error', async () => {
@@ -137,7 +196,9 @@ describe('getProtocolStats', () => {
   });
 
   test('accepts optional bbox without error', async () => {
-    setupMockWithData(FRAGMENT_CALLS_BBOX - FRAGMENT_CALLS_BASE);
+    setupMockWithData({
+      extraFragments: FRAGMENT_CALLS_BBOX - FRAGMENT_CALLS_BASE,
+    });
     const result = await getProtocolStats({
       protocolUris: [PROTOCOL_URI],
       bbox: { north: 38, south: 37, east: -122, west: -123 },
@@ -148,7 +209,9 @@ describe('getProtocolStats', () => {
   });
 
   test('accepts all optional filters together', async () => {
-    setupMockWithData(FRAGMENT_CALLS_BBOX - FRAGMENT_CALLS_BASE);
+    setupMockWithData({
+      extraFragments: FRAGMENT_CALLS_BBOX - FRAGMENT_CALLS_BASE,
+    });
     const result = await getProtocolStats({
       protocolUris: [PROTOCOL_URI],
       start: new Date('2026-06-01T00:00:00Z'),
@@ -161,7 +224,9 @@ describe('getProtocolStats', () => {
   });
 
   test('returns shaped result with bbox filter', async () => {
-    setupMockWithData(FRAGMENT_CALLS_BBOX - FRAGMENT_CALLS_BASE);
+    setupMockWithData({
+      extraFragments: FRAGMENT_CALLS_BBOX - FRAGMENT_CALLS_BASE,
+    });
     const result = await getProtocolStats({
       protocolUris: [PROTOCOL_URI],
       bbox: { north: 38, south: 37, east: -122, west: -123 },
@@ -226,6 +291,120 @@ describe('getProtocolStats', () => {
         (call[0] as string[]).join('').includes('protocol_uri = ANY'),
     );
     expect(protocolFilterCall).toBeUndefined();
+  });
+
+  describe('incidentals', () => {
+    test('filters occurrences with no surveyTargetID', async () => {
+      setupMockWithData();
+      await getProtocolStats({ protocolUris: [PROTOCOL_URI] });
+      // biome-ignore lint/suspicious/noExplicitAny: sql mock needs any cast
+      const mock = vi.mocked(sql as any);
+      const incidentalCall = mock.mock.calls.find(
+        (call: unknown[]) =>
+          Array.isArray(call[0]) &&
+          (call[0] as string[]).join('').includes('surveyTargetID') &&
+          (call[0] as string[]).join('').includes('IS NULL'),
+      );
+      expect(incidentalCall).toBeDefined();
+    });
+
+    test('uses accepted identification taxon when provided', async () => {
+      setupMockWithData({
+        incidentalRows: [
+          {
+            ...incidentalRow,
+            taxon_id: 'https://www.inaturalist.org/taxa/88888',
+            scientific_name: 'Accepted Name',
+          },
+        ],
+      });
+      const result = await getProtocolStats({ protocolUris: [PROTOCOL_URI] });
+      expect(result.incidentals[0].taxonId).toBe(
+        'https://www.inaturalist.org/taxa/88888',
+      );
+      expect(result.incidentals[0].scientificName).toBe('Accepted Name');
+    });
+
+    test('orders incidentals by total count and stable taxon id tiebreaker', async () => {
+      setupMockWithData();
+      await getProtocolStats({ protocolUris: [PROTOCOL_URI] });
+      // biome-ignore lint/suspicious/noExplicitAny: sql mock needs any cast
+      const mock = vi.mocked(sql as any);
+      const incidentalCall = mock.mock.calls.find(
+        (call: unknown[]) =>
+          Array.isArray(call[0]) &&
+          (call[0] as string[])
+            .join('')
+            .includes('ORDER BY total_count DESC, taxon_id'),
+      );
+      expect(incidentalCall).toBeDefined();
+    });
+
+    test('passes incidentalOffset to the query', async () => {
+      setupMockWithData();
+      await getProtocolStats({
+        protocolUris: [PROTOCOL_URI],
+        incidentalOffset: 1000,
+      });
+      // biome-ignore lint/suspicious/noExplicitAny: sql mock needs any cast
+      const mock = vi.mocked(sql as any);
+      const offsetCall = mock.mock.calls.find(
+        (call: unknown[]) =>
+          Array.isArray(call[0]) &&
+          (call[0] as string[]).join('').includes('OFFSET') &&
+          (call as unknown[]).slice(1).some((v) => v === 1000),
+      );
+      expect(offsetCall).toBeDefined();
+    });
+
+    test('reports total distinct incidental taxa count from the window function', async () => {
+      setupMockWithData({
+        incidentalRows: [
+          {
+            ...incidentalRow,
+            total_taxon_count: 42,
+          },
+        ],
+      });
+      const result = await getProtocolStats({ protocolUris: [PROTOCOL_URI] });
+      expect(result.incidentalTaxonCount).toBe(42);
+    });
+
+    test('returns empty incidentals when includeTaxa is false', async () => {
+      setupMockWithData({ includeTaxa: false });
+      const result = await getProtocolStats({
+        protocolUris: [PROTOCOL_URI],
+        includeTaxa: false,
+      });
+      expect(result.incidentals).toEqual([]);
+      expect(result.incidentalTaxonCount).toBe(0);
+      expect(result.incidentalWeekly).toEqual({});
+      expect(result.taxa).toEqual([]);
+      expect(result.taxonWeekly).toEqual({});
+      expect(result.targets).toHaveLength(1);
+    });
+
+    test('skips incidental queries when includeTaxa is false', async () => {
+      setupMockWithData({ includeTaxa: false });
+      await getProtocolStats({
+        protocolUris: [PROTOCOL_URI],
+        includeTaxa: false,
+      });
+      // biome-ignore lint/suspicious/noExplicitAny: sql mock needs any cast
+      const mock = vi.mocked(sql as any);
+      const incidentalCall = mock.mock.calls.find(
+        (call: unknown[]) =>
+          Array.isArray(call[0]) &&
+          (call[0] as string[])
+            .join('')
+            .includes("IS NULL OR o.record->>'surveyTargetID' = ''"),
+      );
+      expect(incidentalCall).toBeUndefined();
+    });
+  });
+
+  test('exports INCIDENTAL_PAGE_SIZE constant', () => {
+    expect(INCIDENTAL_PAGE_SIZE).toBe(1000);
   });
 });
 
@@ -380,5 +559,72 @@ describe('densifyWeekly', () => {
 
   test('returns an empty object for no rows', () => {
     expect(densifyWeekly([], weeks)).toEqual({});
+  });
+});
+
+describe('densifyWeeklyTotals', () => {
+  const weeks = ['2026-07-06', '2026-07-13', '2026-07-20'];
+
+  test('returns total count and survey count without computing a mean', () => {
+    const out = densifyWeeklyTotals(
+      [
+        {
+          series_key: 'a',
+          week_start: '2026-07-13',
+          survey_count: 4,
+          total_count: 10,
+        },
+      ],
+      weeks,
+    );
+    expect(out.a[1]).toEqual({
+      weekStart: '2026-07-13',
+      totalCount: 10,
+      surveyCount: 4,
+    });
+  });
+
+  test('pads gaps with zero total and zero survey count', () => {
+    const out = densifyWeeklyTotals(
+      [
+        {
+          series_key: 'a',
+          week_start: '2026-07-13',
+          survey_count: 4,
+          total_count: 10,
+        },
+      ],
+      weeks,
+    );
+    expect(out.a[0]).toEqual({
+      weekStart: '2026-07-06',
+      totalCount: 0,
+      surveyCount: 0,
+    });
+    expect(out.a[2]).toEqual({
+      weekStart: '2026-07-20',
+      totalCount: 0,
+      surveyCount: 0,
+    });
+  });
+
+  test('coerces numeric strings from postgres', () => {
+    const out = densifyWeeklyTotals(
+      [
+        {
+          series_key: 'a',
+          week_start: '2026-07-06',
+          survey_count: 2,
+          total_count: '7',
+        },
+      ],
+      weeks,
+    );
+    expect(out.a[0].totalCount).toBe(7);
+    expect(out.a[0].surveyCount).toBe(2);
+  });
+
+  test('returns an empty object for no rows', () => {
+    expect(densifyWeeklyTotals([], weeks)).toEqual({});
   });
 });

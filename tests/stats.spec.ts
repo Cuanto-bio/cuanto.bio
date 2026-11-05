@@ -169,6 +169,61 @@ test.describe('/stats page', () => {
       new RegExp(`surveyedBy=${encodeURIComponent(DID)}`),
     );
   });
+
+  test('shows the Incidentals card and tab for a protocol with only incidentals', async ({
+    page,
+    sql,
+  }) => {
+    const rkey = `incidentalproto${Date.now()}`;
+    const incidentalProtocolAtUri = `at://${DID}/bio.cuanto.surveyProtocol/${rkey}`;
+    await sql`
+      INSERT INTO survey_protocols (at_uri, did, rkey, cid, record, indexed_at)
+      VALUES (
+        ${incidentalProtocolAtUri},
+        ${DID},
+        ${rkey},
+        ${'fakecid'},
+        ${sql.json({
+          $type: 'bio.cuanto.surveyProtocol',
+          title: 'Incidental Only Protocol',
+          description: 'No targets',
+          createdAt: new Date().toISOString(),
+          requiredFields: [],
+        })},
+        now()
+      )
+    `;
+    const surveyAtUri = `at://${DID}/bio.cuanto.survey/${rkey}-survey`;
+    await sql`
+      INSERT INTO surveys (at_uri, did, rkey, protocol_uri, created_at, record, indexed_at)
+      VALUES (
+        ${surveyAtUri},
+        ${DID},
+        ${`${rkey}-survey`},
+        ${incidentalProtocolAtUri},
+        now(),
+        ${sql.json({
+          $type: 'bio.cuanto.survey',
+          protocol: { uri: incidentalProtocolAtUri },
+          createdAt: new Date().toISOString(),
+        })},
+        now()
+      )
+    `;
+    await seedIncidentalOccurrence(
+      sql,
+      DID,
+      surveyAtUri,
+      'https://www.inaturalist.org/taxa/99999',
+      'Incidentalis incidentalis',
+    );
+
+    const params = new URLSearchParams({ protocols: incidentalProtocolAtUri });
+    await page.goto(`/stats?${params}`);
+    await expect(page.getByText(/Incidentals/i).first()).toBeVisible();
+    await page.getByRole('tab', { name: /Incidentals/i }).click();
+    await expect(page.getByText('Incidentalis incidentalis')).toBeVisible();
+  });
 });
 
 // ── /api/stats endpoint ───────────────────────────────────────────────────────
@@ -353,6 +408,40 @@ test.describe('/api/stats', () => {
     const body = await resp.json();
     const taxonIds = body.taxa.map((t: { taxonId: string }) => t.taxonId);
     expect(taxonIds).not.toContain('https://www.inaturalist.org/taxa/99999');
+  });
+
+  test('incidentals list includes only incidental occurrences', async ({
+    request,
+    sql,
+  }) => {
+    const surveyAtUri = `at://${DID}/bio.cuanto.survey/testsurvey-incidental2`;
+    await sql`
+      INSERT INTO surveys (at_uri, did, rkey, protocol_uri, created_at, record, indexed_at)
+      VALUES (
+        ${surveyAtUri}, ${DID}, ${'testsurvey-incidental2'}, ${protocolAtUri},
+        now(),
+        ${sql.json({ $type: 'bio.cuanto.survey', protocol: { uri: protocolAtUri }, createdAt: new Date().toISOString() })},
+        now()
+      )
+      ON CONFLICT (at_uri) DO NOTHING
+    `;
+    await seedIncidentalOccurrence(
+      sql,
+      DID,
+      surveyAtUri,
+      'https://www.inaturalist.org/taxa/99999',
+      'Incidentalis incidentalis',
+    );
+
+    const params = new URLSearchParams({ protocols: protocolAtUri });
+    const resp = await request.get(`/api/stats?${params}`);
+    expect(resp.status()).toBe(200);
+    const body = await resp.json();
+    expect(body.incidentalTaxonCount).toBe(1);
+    const incidentalIds = body.incidentals.map(
+      (t: { taxonId: string }) => t.taxonId,
+    );
+    expect(incidentalIds).toContain('https://www.inaturalist.org/taxa/99999');
   });
 
   test('returns 422 when surveyedBy is not a valid DID', async ({
