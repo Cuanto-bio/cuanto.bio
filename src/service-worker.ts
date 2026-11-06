@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 /// <reference types="@sveltejs/kit" />
 
-import { rewriteAppShell } from '$lib/pwa/appShell';
+import { fetchAppShell } from '$lib/pwa/appShell';
 import { isPublicProtocolPath } from '$lib/pwa/publicPages';
 import { SKIP_WAITING } from '$lib/pwa/swUpdate';
 import { UNREACHABLE_TIMEOUT_MS } from '$lib/unreachableTimeout';
@@ -24,23 +24,18 @@ async function cacheAssets(): Promise<void> {
   const cache = await caches.open(SHELL_CACHE);
   await cache.addAll(ASSETS);
   // Fetch the prerendered /app/ shell and fix it so it can be served at any
-  // /app/* URL depth without breaking SvelteKit routing or asset loading.
-  try {
-    const res = await fetch('/app/');
-    if (res.ok) {
-      const html = await res.text();
-      // See rewriteAppShell for what this fixes and why.
-      const fixed = rewriteAppShell(html);
-      await cache.put(
-        '/app/',
-        new Response(fixed, {
-          headers: { 'content-type': 'text/html; charset=utf-8' },
-        }),
-      );
-    }
-  } catch {
-    // Offline during install — shell will be cached on next SW update
-  }
+  // /app/* URL depth without breaking SvelteKit routing or asset loading. A
+  // shell from another build throws here and fails the install; see
+  // fetchAppShell for why.
+  const fixed = await fetchAppShell(fetch, build);
+  // null: offline during install — shell will be cached on next SW update
+  if (fixed === null) return;
+  await cache.put(
+    '/app/',
+    new Response(fixed, {
+      headers: { 'content-type': 'text/html; charset=utf-8' },
+    }),
+  );
 }
 
 // 'install' fires once when the browser downloads a new version of this file.

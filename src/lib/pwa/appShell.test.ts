@@ -1,5 +1,5 @@
-import { describe, expect, test } from 'vitest';
-import { rewriteAppShell } from './appShell';
+import { describe, expect, test, vi } from 'vitest';
+import { fetchAppShell, rewriteAppShell } from './appShell';
 
 describe('rewriteAppShell', () => {
   test("rebases SvelteKit's base URL to the origin root", () => {
@@ -33,5 +33,68 @@ describe('rewriteAppShell', () => {
     const html =
       '<script>new URL("/", location)</script><link href="/_app/x.css">';
     expect(rewriteAppShell(html)).toBe(html);
+  });
+});
+
+describe('fetchAppShell', () => {
+  const build = [
+    '/_app/immutable/entry/start.NEW.js',
+    '/_app/immutable/entry/app.NEW.js',
+  ];
+  const shell = (hash: string) =>
+    [
+      `<link href="./_app/immutable/entry/start.${hash}.js" rel="modulepreload">`,
+      `<link href="./_app/immutable/entry/app.${hash}.js" rel="modulepreload">`,
+      '<script>',
+      '  base: new URL(".", location).pathname.slice(0, -1),',
+      `  import("./_app/immutable/entry/start.${hash}.js"),`,
+      `  import("./_app/immutable/entry/app.${hash}.js"),`,
+      '</script>',
+    ].join('\n');
+  const fetchReturning = (response: Response | Error) =>
+    vi.fn<typeof fetch>(async () => {
+      if (response instanceof Error) throw response;
+      return response;
+    });
+
+  // The prerendered /app is served with last-modified but no cache-control, so
+  // the HTTP cache can call the previous build's shell fresh and answer an
+  // install with it (https://tangled.org/cuanto.bio/cuanto.bio/issues/113)
+  test('revalidates with the server instead of trusting the HTTP cache', async () => {
+    const fetchFn = fetchReturning(new Response(shell('NEW')));
+    await fetchAppShell(fetchFn, build);
+    expect(fetchFn).toHaveBeenCalledWith(
+      '/app/',
+      expect.objectContaining({ cache: 'no-cache' }),
+    );
+  });
+
+  test('returns the rewritten shell when it belongs to this build', async () => {
+    const html = await fetchAppShell(
+      fetchReturning(new Response(shell('NEW'))),
+      build,
+    );
+    expect(html).toBe(rewriteAppShell(shell('NEW')));
+  });
+
+  test("rejects a shell that loads another build's entry scripts", async () => {
+    await expect(
+      fetchAppShell(fetchReturning(new Response(shell('OLD'))), build),
+    ).rejects.toThrow('/_app/immutable/entry/start.OLD.js');
+  });
+
+  test('returns null when offline', async () => {
+    expect(
+      await fetchAppShell(fetchReturning(new TypeError('offline')), build),
+    ).toBeNull();
+  });
+
+  test('returns null for an error response', async () => {
+    expect(
+      await fetchAppShell(
+        fetchReturning(new Response('', { status: 503 })),
+        build,
+      ),
+    ).toBeNull();
   });
 });
