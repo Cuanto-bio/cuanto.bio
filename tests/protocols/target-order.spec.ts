@@ -1,8 +1,8 @@
-import { expect, test } from '../fixtures.js';
+import { expect, SURVEY_DID, SURVEY_HANDLE, test } from '../fixtures.js';
 import { cacheAndOpenNewSurvey } from '../survey/helpers.js';
 
-const DID = 'did:test:survey-spec';
-const HANDLE = 'user-survey-spec';
+const DID = SURVEY_DID;
+const HANDLE = SURVEY_HANDLE;
 
 // seedProtocol's three targets, in the order they were created.
 const CREATION_ORDER = [

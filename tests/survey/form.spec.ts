@@ -1,5 +1,8 @@
 import {
   expect,
+  SURVEY_DID,
+  SURVEY_HANDLE,
+  SURVEY_URL,
   seedProtocol,
   sessionCookie,
   teardownDid,
@@ -17,7 +20,7 @@ test('can create a survey and see it in the surveys list', async ({
   page,
   protocolRkey,
 }) => {
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
 
   const placeholder = '[placeholder="e.g. Mission Dolores Park"]';
   await page.fill(placeholder, 'Integration Test Park');
@@ -25,19 +28,19 @@ test('can create a survey and see it in the surveys list', async ({
   await page.locator('[aria-label="Increase count"]').first().click();
   await confirmFinishSurvey(page);
 
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
   await expect(page.getByText('Integration Test Park')).toBeVisible();
 });
 
 test('survey detail page shows occurrences', async ({ page, protocolRkey }) => {
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
 
   const placeholder = '[placeholder="e.g. Mission Dolores Park"]';
   await page.fill(placeholder, 'Detail Test Site');
   await page.locator('[aria-label="Increase count"]').nth(1).click();
   await confirmFinishSurvey(page);
 
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
   await expect(page.getByText('All birds')).toBeVisible();
   await expect(page.getByText('1', { exact: true })).toBeVisible();
 });
@@ -48,14 +51,14 @@ test('can create survey from protocol created by different user', async ({
   sql,
   protocolRkey,
 }) => {
-  // protocolRkey belongs to 'did:test:survey-spec' (set up by the fixture).
+  // protocolRkey belongs to SURVEY_DID (set up by the fixture).
   // Switch to a different authenticated user.
   const otherDid = 'did:test:survey-spec-other-user';
   await seedProtocol(sql, otherDid);
 
   await context.addCookies([await sessionCookie(otherDid)]);
 
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
 
   const placeholder = '[placeholder="e.g. Mission Dolores Park"]';
   await page.fill(placeholder, 'Cross-user Survey');
@@ -77,7 +80,7 @@ test.describe('surveyorCount validation', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     for (const value of ['-1', '1.5', '0', 'abc']) {
       await page.fill('#surveyorCount', value);
       await expect(
@@ -95,13 +98,13 @@ test.describe('surveyorCount validation', () => {
     protocolRkey,
     sql,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.fill('[placeholder="e.g. Mission Dolores Park"]', 'Test Site');
     await page.fill('#surveyorCount', '3');
     await confirmFinishSurvey(page);
-    await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+    await expect(page).toHaveURL(SURVEY_URL);
     const [row] = await sql<{ record: Record<string, unknown> }[]>`
-      SELECT record FROM surveys WHERE did = 'did:test:survey-spec'
+      SELECT record FROM surveys WHERE did = ${SURVEY_DID}
       ORDER BY indexed_at DESC LIMIT 1
     `;
     expect(row.record.surveyorCount).toBe(3);
@@ -115,7 +118,7 @@ test.describe('cancel survey guard', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.getByRole('button', { name: 'Cancel Survey' }).click();
     await expect(
       page.getByRole('heading', { name: 'Cancel survey?' }),
@@ -126,7 +129,7 @@ test.describe('cancel survey guard', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.getByRole('button', { name: 'Cancel Survey' }).click();
     await page.getByRole('button', { name: 'Keep surveying' }).click();
     await expect(
@@ -139,13 +142,15 @@ test.describe('cancel survey guard', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.getByRole('button', { name: 'Cancel Survey' }).click();
     await page
       .getByRole('dialog')
       .getByRole('button', { name: 'Cancel survey' })
       .click();
-    await expect(page).toHaveURL(/\/app\/protocols\/user-survey-spec\//);
+    await expect(page).toHaveURL(
+      new RegExp(`/app/protocols/${SURVEY_HANDLE}/`),
+    );
   });
 
   test('confirming cancel while the first autosave is in flight leaves no draft', async ({
@@ -154,7 +159,7 @@ test.describe('cancel survey guard', () => {
   }) => {
     // Fake clock so the form's 10s auto-save interval fires on demand.
     await page.clock.install({ time: Date.now() });
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.fill(
       '[placeholder="e.g. Mission Dolores Park"]',
       'Cancelled Mid-Save Marsh',
@@ -191,7 +196,9 @@ test.describe('cancel survey guard', () => {
 
     await page.clock.runFor(10_000);
 
-    await expect(page).toHaveURL(/\/app\/protocols\/user-survey-spec\//);
+    await expect(page).toHaveURL(
+      new RegExp(`/app/protocols/${SURVEY_HANDLE}/`),
+    );
     // Let the in-flight save and the cancel's delete both land.
     await page.waitForTimeout(500);
     expect(await readPendingSurveys(page)).toHaveLength(0);
@@ -207,7 +214,7 @@ test.describe('finish survey confirmation dialog', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.getByRole('button', { name: 'Finish Survey' }).click();
     await expect(
       page.getByRole('heading', { name: 'Finish survey?' }),
@@ -218,7 +225,7 @@ test.describe('finish survey confirmation dialog', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.getByRole('button', { name: 'Finish Survey' }).click();
     await page.getByRole('button', { name: 'Keep going' }).click();
     await expect(
@@ -228,7 +235,7 @@ test.describe('finish survey confirmation dialog', () => {
   });
 
   test('dialog shows location in summary', async ({ page, protocolRkey }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.fill('[placeholder="e.g. Mission Dolores Park"]', 'Owl Ridge');
     await page.getByRole('button', { name: 'Finish Survey' }).click();
     await expect(page.getByText('Owl Ridge')).toBeVisible();
@@ -238,7 +245,7 @@ test.describe('finish survey confirmation dialog', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await confirmFinishSurvey(page);
     await expect(page.getByText('Location name is required')).toBeVisible();
     await expect(page).toHaveURL(/\/app\/surveys\/new\//);
@@ -249,7 +256,7 @@ test.describe('finish survey confirmation dialog', () => {
     protocolRkey,
   }) => {
     await page.setViewportSize({ width: 390, height: 300 });
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     const locationInput = page.getByPlaceholder('e.g. Mission Dolores Park');
     // Scroll so location is out of view, then confirm it is actually not visible.
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
@@ -266,7 +273,7 @@ test('survey form does not show a back link to the protocol', async ({
   page,
   protocolRkey,
 }) => {
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
   await expect(
     page.getByRole('link', { name: /← Protocol/i }),
   ).not.toBeVisible();
@@ -279,7 +286,7 @@ test.describe('navigation guard', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.fill(
       '[placeholder="e.g. Mission Dolores Park"]',
       'Nav Guard Park',
@@ -297,7 +304,7 @@ test.describe('navigation guard', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.fill(
       '[placeholder="e.g. Mission Dolores Park"]',
       'Resume Test Site',
@@ -325,7 +332,7 @@ test.describe('navigation guard', () => {
     page,
     protocolRkey,
   }) => {
-    await page.goto(`/app/protocols/user-survey-spec/${protocolRkey}`);
+    await page.goto(`/app/protocols/${SURVEY_HANDLE}/${protocolRkey}`);
     await page.waitForLoadState('networkidle');
     await page.goto(`/app/surveys/new/${protocolRkey}?past=1`);
     await page.waitForSelector('text=Finish Survey', { state: 'visible' });
@@ -349,7 +356,7 @@ test.describe('navigation guard', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.fill(
       '[placeholder="e.g. Mission Dolores Park"]',
       'Cancel Draft Park',
@@ -379,7 +386,7 @@ test.describe('navigation guard', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.fill(
       '[placeholder="e.g. Mission Dolores Park"]',
       'Delete Draft Park',
@@ -420,7 +427,7 @@ test.describe('navigation guard', () => {
       }
     });
 
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.fill(
       '[placeholder="e.g. Mission Dolores Park"]',
       'Delete Finished Park',
@@ -455,7 +462,7 @@ test('past survey saves the entered date and duration', async ({
   protocolRkey,
   sql,
 }) => {
-  await page.goto(`/app/protocols/user-survey-spec/${protocolRkey}`);
+  await page.goto(`/app/protocols/${SURVEY_HANDLE}/${protocolRkey}`);
   await page.waitForLoadState('networkidle');
   await page.goto(`/app/surveys/new/${protocolRkey}?past=1`);
   await page.waitForSelector('text=Finish Survey', { state: 'visible' });
@@ -468,10 +475,10 @@ test('past survey saves the entered date and duration', async ({
   await page.fill('#pastDuration', '45');
   await confirmFinishSurvey(page);
 
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
 
   const [row] = await sql<{ record: Record<string, unknown> }[]>`
-    SELECT record FROM surveys WHERE did = 'did:test:survey-spec'
+    SELECT record FROM surveys WHERE did = ${SURVEY_DID}
     ORDER BY indexed_at DESC LIMIT 1
   `;
 
@@ -491,14 +498,14 @@ test('does not leave an orphaned in-progress draft when auto-save fires during n
 
   // Delay the survey detail GET so goto() stays pending long enough for
   // us to advance the clock and fire the auto-save interval after deletion.
-  await page.route('**/api/surveys/user-survey-spec/**', async (route) => {
+  await page.route(`**/api/surveys/${SURVEY_HANDLE}/**`, async (route) => {
     if (route.request().method() === 'GET') {
       await new Promise<void>((r) => setTimeout(r, 800));
     }
     await route.continue();
   });
 
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
   await page.fill(
     '[placeholder="e.g. Mission Dolores Park"]',
     'Race Condition Site',
@@ -545,7 +552,7 @@ test('does not leave an orphaned in-progress draft when auto-save fires during n
   // deleted draft as an orphan because navigatingAway is not checked.
   await page.clock.runFor(11_000);
 
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/, {
+  await expect(page).toHaveURL(SURVEY_URL, {
     timeout: 10_000,
   });
 
@@ -587,7 +594,7 @@ test('does not revert a finished survey to in progress when auto-save fires duri
     await route.abort('failed').catch(() => {});
   });
 
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
   await page.fill(
     '[placeholder="e.g. Mission Dolores Park"]',
     'Stuck Draft Meadow',
@@ -656,12 +663,12 @@ test('retrying an upload after a lost response does not duplicate the survey', a
   // Ensure the test db is clean
   const [{ count: preTestCount }] = await sql<{ count: number }[]>`
     SELECT count(*)::int AS count FROM surveys
-    WHERE did = 'did:test:survey-spec'
+    WHERE did = ${SURVEY_DID}
       AND record->'location'->>'name' = 'Lost Response Park'
   `;
   expect(preTestCount).toBe(0);
 
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
   await page.fill(
     '[placeholder="e.g. Mission Dolores Park"]',
     'Lost Response Park',
@@ -684,7 +691,7 @@ test('retrying an upload after a lost response does not duplicate the survey', a
   // The server actually wrote the survey (and its occurrence) already.
   const [{ count: preRetryCount }] = await sql<{ count: number }[]>`
     SELECT count(*)::int AS count FROM surveys
-    WHERE did = 'did:test:survey-spec'
+    WHERE did = ${SURVEY_DID}
       AND record->'location'->>'name' = 'Lost Response Park'
   `;
   expect(preRetryCount).toBe(1);
@@ -697,7 +704,7 @@ test('retrying an upload after a lost response does not duplicate the survey', a
 
   const [{ count: afterRetryCount }] = await sql<{ count: number }[]>`
     SELECT count(*)::int AS count FROM surveys
-    WHERE did = 'did:test:survey-spec'
+    WHERE did = ${SURVEY_DID}
       AND record->'location'->>'name' = 'Lost Response Park'
   `;
   expect(afterRetryCount).toBe(1);
@@ -705,7 +712,7 @@ test('retrying an upload after a lost response does not duplicate the survey', a
   const [{ count: occCount }] = await sql<{ count: number }[]>`
     SELECT count(*)::int AS count FROM occurrences o
     JOIN surveys s ON s.at_uri = o.survey_uri
-    WHERE s.did = 'did:test:survey-spec'
+    WHERE s.did = ${SURVEY_DID}
       AND s.record->'location'->>'name' = 'Lost Response Park'
   `;
   expect(occCount).toBe(1);
@@ -719,7 +726,7 @@ test.describe('backgrounded autosave', () => {
     protocolRkey,
   }) => {
     await page.clock.install({ time: Date.now() });
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.fill(
       '[placeholder="e.g. Mission Dolores Park"]',
       'Backgrounded Meadow',
@@ -745,7 +752,7 @@ test.describe('backgrounded autosave', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.fill(
       '[placeholder="e.g. Mission Dolores Park"]',
       'Killed App Ridge',
@@ -778,7 +785,7 @@ test.describe('backgrounded autosave', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.fill(
       '[placeholder="e.g. Mission Dolores Park"]',
       'Foreground Fold Field',
@@ -808,7 +815,7 @@ test.describe('counted targets indicator', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
 
     // Before any counts, button is aria-disabled with no count shown
     await expect(

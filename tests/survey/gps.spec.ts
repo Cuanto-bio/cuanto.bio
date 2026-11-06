@@ -3,6 +3,8 @@ import type { Sql } from 'postgres';
 import { CUANTO_IDB_VERSION } from '../../src/lib/offline/constants';
 import {
   expect,
+  SURVEY_DID,
+  SURVEY_HANDLE,
   seedProtocol,
   seedSurvey,
   sessionCookie,
@@ -41,7 +43,7 @@ test('does not request geolocation automatically on load', async ({
     });
   });
 
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
   geoRequested = await page.evaluate(
     () => !!(window as unknown as Record<string, unknown>).__geoRequested,
   );
@@ -66,7 +68,7 @@ test('selecting single point GPS mode then clicking Get location requests geoloc
     });
   });
 
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
   await page.getByRole('radio', { name: /single point/i }).click();
   await page.getByRole('button', { name: /get gps location/i }).click();
 
@@ -82,7 +84,7 @@ test('recording a GPS track accumulates points from watchPosition fixes', async 
 }) => {
   await mockWatchPosition(page);
 
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
 
   // Selecting Track auto-starts recording.
   await page.getByRole('radio', { name: 'Track' }).click();
@@ -106,7 +108,7 @@ test('resuming a survey restarts a track that was recording when navigating away
   protocolRkey,
 }) => {
   await mockWatchPosition(page);
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
 
   // Selecting Track auto-starts recording.
   await page.getByRole('radio', { name: 'Track' }).click();
@@ -130,7 +132,7 @@ test('resuming a survey does not restart a track that was stopped', async ({
   protocolRkey,
 }) => {
   await mockWatchPosition(page);
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
 
   await page.getByRole('radio', { name: 'Track' }).click();
   await page.getByRole('button', { name: 'Stop recording' }).click();
@@ -159,13 +161,13 @@ test('editing an un-uploaded survey does not start GPS track recording', async (
 }) => {
   await mockWatchPosition(page);
   // Cache the protocol so the resumed form can render offline.
-  await page.goto(`/app/protocols/user-survey-spec/${protocolRkey}`);
+  await page.goto(`/app/protocols/${SURVEY_HANDLE}/${protocolRkey}`);
   await page.waitForLoadState('networkidle');
 
   // A finished-but-un-uploaded survey whose track was still recording when it
   // was saved must not resume recording when opened for editing.
   const resumeId = await page.evaluate(
-    ({ protocolRkey, version }) => {
+    ({ did, protocolRkey, version }) => {
       return new Promise<number>((resolve, reject) => {
         const req = indexedDB.open('cuanto', version);
         req.onsuccess = () => {
@@ -173,7 +175,7 @@ test('editing an un-uploaded survey does not start GPS track recording', async (
           const tx = db.transaction('pending-surveys', 'readwrite');
           const add = tx.objectStore('pending-surveys').add({
             surveyRkey: 'testtrackrkey',
-            protocolUri: `at://did:test:survey-spec/bio.cuanto.surveyProtocol/${protocolRkey}`,
+            protocolUri: `at://${did}/bio.cuanto.surveyProtocol/${protocolRkey}`,
             protocolRkey,
             protocolTitle: 'Test Protocol',
             locationName: 'Un-uploaded Park',
@@ -202,7 +204,7 @@ test('editing an un-uploaded survey does not start GPS track recording', async (
         req.onerror = () => reject(req.error);
       });
     },
-    { protocolRkey, version: CUANTO_IDB_VERSION },
+    { did: SURVEY_DID, protocolRkey, version: CUANTO_IDB_VERSION },
   );
 
   await page.goto(`/app/surveys/new/${protocolRkey}?resumeId=${resumeId}`);
@@ -238,7 +240,7 @@ test('recording a GPS track reports distance traveled in the chosen unit', async
     });
   });
 
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
   await page.getByRole('radio', { name: 'Track' }).click();
   await expect(page.getByText('Recording:', { exact: false })).toBeVisible();
 
@@ -284,7 +286,7 @@ test('past survey shows the map picker, not live GPS recording', async ({
   page,
   protocolRkey,
 }) => {
-  await page.goto(`/app/protocols/user-survey-spec/${protocolRkey}`);
+  await page.goto(`/app/protocols/${SURVEY_HANDLE}/${protocolRkey}`);
   await page.waitForLoadState('networkidle');
   await page.goto(`/app/surveys/new/${protocolRkey}?past=1`);
   await page.waitForSelector('text=Finish Survey', { state: 'visible' });
@@ -308,7 +310,7 @@ test('past survey can load a track from an uploaded GPX file', async ({
   page,
   protocolRkey,
 }) => {
-  await page.goto(`/app/protocols/user-survey-spec/${protocolRkey}`);
+  await page.goto(`/app/protocols/${SURVEY_HANDLE}/${protocolRkey}`);
   await page.waitForLoadState('networkidle');
   await page.goto(`/app/surveys/new/${protocolRkey}?past=1`);
   await page.waitForSelector('text=Finish Survey', { state: 'visible' });

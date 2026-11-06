@@ -4,7 +4,12 @@ const PORT = 5174;
 
 export default defineConfig({
   globalSetup: './tests/global-setup.ts',
-  workers: 1,
+  // Test files may run in parallel, but tests within a file run in order on one
+  // worker, which files that reuse a DID across their tests rely on, so leave
+  // fullyParallel off. More workers finish sooner but make the timing-sensitive
+  // tests (map clicks, simulated offline) flake more, hence the cap and retry.
+  workers: 2,
+  retries: 1,
   webServer: {
     command: `pnpm dev --port ${PORT}`,
     port: PORT,

@@ -1,5 +1,8 @@
 import {
   expect,
+  SURVEY_DID,
+  SURVEY_HANDLE,
+  SURVEY_URL,
   seedIncidentalOccurrence,
   seedOccurrence,
   seedProtocol,
@@ -19,17 +22,17 @@ test('taxon-scoped occurrence sets acceptedIdentificationID on the occurrence', 
 }) => {
   // protocolRkey fixture sets auth cookie for did:test:survey-spec
   // seedProtocol creates target[0] as taxon-scoped (Quercus agrifolia / Coast live oak)
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
 
   await page.fill('[placeholder="e.g. Mission Dolores Park"]', 'Test Site');
   // Click "Increase count" for the FIRST target (index 0 = taxon-scoped: Quercus agrifolia)
   await page.locator('[aria-label="Increase count"]').nth(0).click();
   await confirmFinishSurvey(page);
 
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
 
   const occRows = await sql<{ record: Record<string, unknown> }[]>`
-    SELECT record FROM occurrences WHERE did = 'did:test:survey-spec'
+    SELECT record FROM occurrences WHERE did = ${SURVEY_DID}
   `;
   expect(occRows).toHaveLength(1);
   expect(occRows[0].record.acceptedIdentificationID).toBeDefined();
@@ -40,17 +43,17 @@ test('verbatim-scoped occurrence does not set acceptedIdentificationID', async (
   sql,
   protocolRkey,
 }) => {
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
 
   await page.fill('[placeholder="e.g. Mission Dolores Park"]', 'Test Site');
   // Click "Increase count" for the SECOND target (index 1 = verbatim-scoped: All birds)
   await page.locator('[aria-label="Increase count"]').nth(1).click();
   await confirmFinishSurvey(page);
 
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
 
   const occRows = await sql<{ record: Record<string, unknown> }[]>`
-    SELECT record FROM occurrences WHERE did = 'did:test:survey-spec'
+    SELECT record FROM occurrences WHERE did = ${SURVEY_DID}
   `;
   expect(occRows).toHaveLength(1);
   expect(occRows[0].record.acceptedIdentificationID).toBeUndefined();
@@ -61,27 +64,27 @@ test('taxon-scoped occurrence creates an identifications row', async ({
   sql,
   protocolRkey,
 }) => {
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
 
   await page.fill('[placeholder="e.g. Mission Dolores Park"]', 'Test Site');
   // nth(0) = first target = taxon-scoped (Quercus agrifolia / Coast live oak)
   await page.locator('[aria-label="Increase count"]').nth(0).click();
   await confirmFinishSurvey(page);
 
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
 
   const identRows = await sql<{ record: Record<string, unknown> }[]>`
     SELECT i.record
     FROM identifications i
     JOIN occurrences o ON o.at_uri = i.occurrence_uri
-    WHERE o.did = 'did:test:survey-spec'
+    WHERE o.did = ${SURVEY_DID}
   `;
   expect(identRows).toHaveLength(1);
   expect(identRows[0].record.scientificName).toBe('Quercus agrifolia');
   expect(identRows[0].record.vernacularName).toBe('Coast live oak');
 
   const occRows = await sql<{ record: Record<string, unknown> }[]>`
-    SELECT record FROM occurrences WHERE did = 'did:test:survey-spec'
+    SELECT record FROM occurrences WHERE did = ${SURVEY_DID}
   `;
   expect(occRows).toHaveLength(1);
   expect(occRows[0].record.acceptedIdentificationID).toBeDefined();
@@ -92,17 +95,17 @@ test('verbatim-scoped occurrence does not create an identifications row', async 
   sql,
   protocolRkey,
 }) => {
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
 
   await page.fill('[placeholder="e.g. Mission Dolores Park"]', 'Test Site');
   // nth(1) = second target = verbatim-scoped (All birds)
   await page.locator('[aria-label="Increase count"]').nth(1).click();
   await confirmFinishSurvey(page);
 
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
 
   const identRows = await sql`
-    SELECT * FROM identifications WHERE did = 'did:test:survey-spec'
+    SELECT * FROM identifications WHERE did = ${SURVEY_DID}
   `;
   expect(identRows).toHaveLength(0);
 });
@@ -134,7 +137,7 @@ test('incidental occurrence creates Occurrence with no surveyTargetID and an Ide
     });
   });
 
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
   await page.fill(
     '[placeholder="e.g. Mission Dolores Park"]',
     'Incidental Test Site',
@@ -155,7 +158,7 @@ test('incidental occurrence creates Occurrence with no surveyTargetID and an Ide
 
   // Finish the survey
   await confirmFinishSurvey(page);
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
 
   // Verify the detail page renders the Incidentals section
   await expect(
@@ -164,7 +167,7 @@ test('incidental occurrence creates Occurrence with no surveyTargetID and an Ide
 
   // Verify Occurrence has no surveyTargetID and has acceptedIdentificationID
   const occRows = await sql<{ record: Record<string, unknown> }[]>`
-    SELECT record FROM occurrences WHERE did = 'did:test:survey-spec'
+    SELECT record FROM occurrences WHERE did = ${SURVEY_DID}
   `;
   const incidentalOcc = occRows.find((o) => !o.record.surveyTargetID);
   expect(incidentalOcc).toBeDefined();
@@ -178,7 +181,7 @@ test('incidental occurrence creates Occurrence with no surveyTargetID and an Ide
     SELECT i.record
     FROM identifications i
     JOIN occurrences o ON o.at_uri = i.occurrence_uri
-    WHERE o.did = 'did:test:survey-spec'
+    WHERE o.did = ${SURVEY_DID}
       AND o.record->>'surveyTargetID' IS NULL
   `;
   expect(identRows).toHaveLength(1);
@@ -190,7 +193,7 @@ test('finish dialog warns about unresolved incidentals', async ({
   page,
   protocolRkey,
 }) => {
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
   await page.fill(
     '[placeholder="e.g. Mission Dolores Park"]',
     'Warning Test Site',
@@ -214,7 +217,7 @@ test('can finish a survey with unresolved incidentals', async ({
   page,
   protocolRkey,
 }) => {
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
   await page.fill(
     '[placeholder="e.g. Mission Dolores Park"]',
     'Unresolved Test Site',
@@ -241,7 +244,7 @@ test('completed survey with unresolved incidentals does not appear in pending-up
   page,
   protocolRkey,
 }) => {
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
   await page.fill(
     '[placeholder="e.g. Mission Dolores Park"]',
     'Unresolved Upload Test',
@@ -266,7 +269,7 @@ test('resuming a completed survey restores original timing as past mode', async 
   page,
   protocolRkey,
 }) => {
-  await page.goto(`/app/protocols/user-survey-spec/${protocolRkey}`);
+  await page.goto(`/app/protocols/${SURVEY_HANDLE}/${protocolRkey}`);
   await page.waitForLoadState('networkidle');
   await page.goto(`/app/surveys/new/${protocolRkey}?past=1`);
   await page.waitForSelector('text=Finish Survey', { state: 'visible' });
@@ -301,7 +304,7 @@ test('finish dialog shows past duration instead of elapsed clock when resuming a
   page,
   protocolRkey,
 }) => {
-  await page.goto(`/app/protocols/user-survey-spec/${protocolRkey}`);
+  await page.goto(`/app/protocols/${SURVEY_HANDLE}/${protocolRkey}`);
   await page.waitForLoadState('networkidle');
   await page.goto(`/app/surveys/new/${protocolRkey}?past=1`);
   await page.waitForSelector('text=Finish Survey', { state: 'visible' });
@@ -336,7 +339,7 @@ test('finish dialog says "Keep editing" instead of "Keep going" when resuming a 
   page,
   protocolRkey,
 }) => {
-  await page.goto(`/app/protocols/user-survey-spec/${protocolRkey}`);
+  await page.goto(`/app/protocols/${SURVEY_HANDLE}/${protocolRkey}`);
   await page.waitForLoadState('networkidle');
   await page.goto(`/app/surveys/new/${protocolRkey}?past=1`);
   await page.waitForSelector('text=Finish Survey', { state: 'visible' });
@@ -392,7 +395,7 @@ test('editing an incidental allows updating the taxon via autocomplete', async (
     });
   });
 
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
   await page.fill(
     '[placeholder="e.g. Mission Dolores Park"]',
     'Edit Test Site',
@@ -449,7 +452,7 @@ test('editing a placeholder incidental pre-populates the taxon autocomplete', as
     });
   });
 
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
   await page.fill('[placeholder="e.g. Mission Dolores Park"]', 'Test Site');
 
   // Add a verbatim incidental offline
@@ -479,7 +482,7 @@ test('existing protocol occurrence tests are unaffected by incidentals changes',
   sql,
   protocolRkey,
 }) => {
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
   await page.fill(
     '[placeholder="e.g. Mission Dolores Park"]',
     'Regression Test Site',
@@ -487,10 +490,10 @@ test('existing protocol occurrence tests are unaffected by incidentals changes',
   await page.locator('[aria-label="Increase count"]').nth(0).click();
   await confirmFinishSurvey(page);
 
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
 
   const occRows = await sql<{ record: Record<string, unknown> }[]>`
-    SELECT record FROM occurrences WHERE did = 'did:test:survey-spec'
+    SELECT record FROM occurrences WHERE did = ${SURVEY_DID}
   `;
   // Only the protocol target occurrence — no incidentals
   expect(occRows).toHaveLength(1);
@@ -499,7 +502,7 @@ test('existing protocol occurrence tests are unaffected by incidentals changes',
   // nth(0) is the taxon-scoped target (Quercus agrifolia), so an identification
   // row should be created — verify it's present and unaffected
   const identRows = await sql<{ record: Record<string, unknown> }[]>`
-    SELECT record FROM identifications WHERE did = 'did:test:survey-spec'
+    SELECT record FROM identifications WHERE did = ${SURVEY_DID}
   `;
   expect(identRows).toHaveLength(1);
   expect(identRows[0].record.scientificName).toBe('Quercus agrifolia');

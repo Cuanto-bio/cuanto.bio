@@ -1,5 +1,8 @@
 import {
   expect,
+  SURVEY_DID,
+  SURVEY_HANDLE,
+  SURVEY_URL,
   seedProtocol,
   sessionCookie,
   teardownDid,
@@ -7,7 +10,7 @@ import {
 } from '../fixtures.js';
 import { cacheAndOpenNewSurvey, confirmFinishSurvey } from './helpers.js';
 
-const HANDLE = 'user-survey-spec';
+const HANDLE = SURVEY_HANDLE;
 const LOCATION_PLACEHOLDER = '[placeholder="e.g. Mission Dolores Park"]';
 const CC0 = 'https://creativecommons.org/publicdomain/zero/1.0/';
 const CC_BY = 'https://creativecommons.org/licenses/by/4.0/';
@@ -23,7 +26,7 @@ test('a survey remark is written as its own record and shown on the detail page'
   await page.getByLabel('Remarks').fill('Heavy fog until 10am.');
   await confirmFinishSurvey(page);
 
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
   await expect(page.getByText('Heavy fog until 10am.')).toBeVisible();
   // Defaults to CC0 until the surveyor picks something else on /app/account.
   await expect(page.getByRole('link', { name: 'CC0 1.0' })).toBeVisible();
@@ -36,22 +39,22 @@ test('a survey remark is written as its own record and shown on the detail page'
       dwc_term: string;
       record: Record<string, unknown>;
     }[]
-  >`SELECT at_uri, subject_uri, dwc_term, record FROM remarks WHERE did = 'did:test:survey-spec'`;
+  >`SELECT at_uri, subject_uri, dwc_term, record FROM remarks WHERE did = ${SURVEY_DID}`;
   expect(remark).toBeTruthy();
   // Reuses the survey's own rkey in the remark collection, and names the
   // survey as its subject.
   expect(remark.at_uri).toBe(
-    `at://did:test:survey-spec/bio.lexicons.temp.v0-1.remark/${rkey}`,
+    `at://${SURVEY_DID}/bio.lexicons.temp.v0-1.remark/${rkey}`,
   );
   expect(remark.subject_uri).toBe(
-    `at://did:test:survey-spec/bio.cuanto.survey/${rkey}`,
+    `at://${SURVEY_DID}/bio.cuanto.survey/${rkey}`,
   );
   expect(remark.dwc_term).toBe('eventRemarks');
   expect(remark.record.license).toBe(CC0);
 
   // The survey's forward reference is what makes the remark count.
   const [survey] = await sql<{ record: { eventRemarksID?: string } }[]>`
-    SELECT record FROM surveys WHERE did = 'did:test:survey-spec'
+    SELECT record FROM surveys WHERE did = ${SURVEY_DID}
   `;
   expect(survey.record.eventRemarksID).toBe(remark.at_uri);
 });
@@ -66,7 +69,7 @@ test('a remark renders bold, italics and links, keeping line breaks', async ({
     .getByLabel('Remarks')
     .fill('Heavy **fog**, mostly *Quercus*.\nPhotos: https://cuanto.bio');
   await confirmFinishSurvey(page);
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
 
   const remark = page.locator('p', { hasText: 'Heavy' });
   await expect(remark.locator('strong')).toHaveText('fog');
@@ -97,8 +100,7 @@ test('a remark over the lexicon byte limit is caught on the form', async ({
 
   await expect(page.getByText('Remarks are too long')).toBeVisible();
   await expect(page).toHaveURL(/\/new/);
-  const rows =
-    await sql`SELECT at_uri FROM surveys WHERE did = 'did:test:survey-spec'`;
+  const rows = await sql`SELECT at_uri FROM surveys WHERE did = ${SURVEY_DID}`;
   expect(rows).toHaveLength(0);
 });
 
@@ -123,7 +125,7 @@ test('the license picker names the default when adding a remark on edit', async 
   await cacheAndOpenNewSurvey(page, HANDLE, protocolRkey);
   await page.fill(LOCATION_PLACEHOLDER, 'No Remark Yet Park');
   await confirmFinishSurvey(page);
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
   const rkey = page.url().split('/').pop();
 
   await page.goto(`/app/surveys/${HANDLE}/${rkey}/edit`);
@@ -143,9 +145,8 @@ test('a survey saved without a remark writes no remark record', async ({
   await page.fill(LOCATION_PLACEHOLDER, 'No Remark Park');
   await confirmFinishSurvey(page);
 
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
-  const rows =
-    await sql`SELECT at_uri FROM remarks WHERE did = 'did:test:survey-spec'`;
+  await expect(page).toHaveURL(SURVEY_URL);
+  const rows = await sql`SELECT at_uri FROM remarks WHERE did = ${SURVEY_DID}`;
   expect(rows).toHaveLength(0);
 });
 
@@ -158,7 +159,7 @@ test('editing a survey updates its remark, and clearing it deletes the record', 
   await page.fill(LOCATION_PLACEHOLDER, 'Edit Remark Park');
   await page.getByLabel('Remarks').fill('First draft.');
   await confirmFinishSurvey(page);
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
   const rkey = page.url().split('/').pop();
 
   // Edit the remark.
@@ -171,7 +172,7 @@ test('editing a survey updates its remark, and clearing it deletes the record', 
   await expect(page.getByText('Second draft.')).toBeVisible();
 
   const [updated] = await sql<{ record: { body: string } }[]>`
-    SELECT record FROM remarks WHERE did = 'did:test:survey-spec'
+    SELECT record FROM remarks WHERE did = ${SURVEY_DID}
   `;
   expect(updated.record.body).toBe('Second draft.');
 
@@ -189,11 +190,10 @@ test('editing a survey updates its remark, and clearing it deletes the record', 
   );
   await expect(page.getByText('Second draft.')).not.toBeVisible();
 
-  const rows =
-    await sql`SELECT at_uri FROM remarks WHERE did = 'did:test:survey-spec'`;
+  const rows = await sql`SELECT at_uri FROM remarks WHERE did = ${SURVEY_DID}`;
   expect(rows).toHaveLength(0);
   const [survey] = await sql<{ record: { eventRemarksID?: string } }[]>`
-    SELECT record FROM surveys WHERE did = 'did:test:survey-spec'
+    SELECT record FROM surveys WHERE did = ${SURVEY_DID}
   `;
   expect(survey.record.eventRemarksID).toBeUndefined();
 });
@@ -207,7 +207,7 @@ test('an edit rejected for missing permission prompts to grant it', async ({
   await cacheAndOpenNewSurvey(page, HANDLE, protocolRkey);
   await page.fill(LOCATION_PLACEHOLDER, 'Permission Remark Park');
   await confirmFinishSurvey(page);
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
   const rkey = page.url().split('/').pop();
 
   await page.route(`**/api/surveys/${HANDLE}/${rkey}`, (route) =>
@@ -240,14 +240,13 @@ test('deleting a survey deletes its remark too', async ({
   await page.fill(LOCATION_PLACEHOLDER, 'Doomed Park');
   await page.getByLabel('Remarks').fill('This goes away.');
   await confirmFinishSurvey(page);
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
   const rkey = page.url().split('/').pop();
 
   const resp = await page.request.delete(`/api/surveys/${HANDLE}/${rkey}`);
   expect(resp.status()).toBe(204);
 
-  const rows =
-    await sql`SELECT at_uri FROM remarks WHERE did = 'did:test:survey-spec'`;
+  const rows = await sql`SELECT at_uri FROM remarks WHERE did = ${SURVEY_DID}`;
   expect(rows).toHaveLength(0);
 });
 
@@ -313,10 +312,10 @@ test('a license picked on the form is stamped onto the remark', async ({
     .getByRole('option', { name: 'Creative Commons BY-NC 4.0' })
     .click();
   await confirmFinishSurvey(page);
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
 
   const [remark] = await sql<{ record: { license?: string } }[]>`
-    SELECT record FROM remarks WHERE did = 'did:test:survey-spec'
+    SELECT record FROM remarks WHERE did = ${SURVEY_DID}
   `;
   expect(remark.record.license).toBe(CC_BY_NC);
   await expect(page.getByRole('link', { name: 'CC BY-NC 4.0' })).toBeVisible();
@@ -335,7 +334,7 @@ test('editing a remark keeps its license, and changing only the license rewrites
     .getByRole('option', { name: 'Creative Commons BY-NC 4.0' })
     .click();
   await confirmFinishSurvey(page);
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
   const rkey = page.url().split('/').pop();
 
   // Editing only the text must not reset the license to the account default.
@@ -348,7 +347,7 @@ test('editing a remark keeps its license, and changing only the license rewrites
   await expect(page.getByText('Second draft.')).toBeVisible();
 
   const [edited] = await sql<{ record: { body: string; license?: string } }[]>`
-    SELECT record FROM remarks WHERE did = 'did:test:survey-spec'
+    SELECT record FROM remarks WHERE did = ${SURVEY_DID}
   `;
   expect(edited.record.body).toBe('Second draft.');
   expect(edited.record.license).toBe(CC_BY_NC);
@@ -364,7 +363,7 @@ test('editing a remark keeps its license, and changing only the license rewrites
 
   const [relicensed] = await sql<
     { record: { body: string; license?: string } }[]
-  >`SELECT record FROM remarks WHERE did = 'did:test:survey-spec'`;
+  >`SELECT record FROM remarks WHERE did = ${SURVEY_DID}`;
   expect(relicensed.record.body).toBe('Second draft.');
   expect(relicensed.record.license).toBe(CC_BY);
 });

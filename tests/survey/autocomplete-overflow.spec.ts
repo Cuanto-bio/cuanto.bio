@@ -1,9 +1,9 @@
 import type { Page } from '@playwright/test';
-import { expect, test } from '../fixtures.js';
+import { expect, SURVEY_HANDLE, test } from '../fixtures.js';
 import { cacheAndOpenNewSurvey, fakeKeyboard, mockTaxa } from './helpers.js';
 
 async function searchIncidentalTaxa(page: Page, protocolRkey: string) {
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
   await page.getByRole('button', { name: 'Add incidental' }).click();
   await page.getByPlaceholder('Search taxa…').fill('Lupinus');
   const lastRow = page.getByRole('button', { name: /Test lupine 9/ });

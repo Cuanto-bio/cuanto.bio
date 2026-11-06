@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, test } from '../fixtures.js';
+import { expect, SURVEY_HANDLE, test } from '../fixtures.js';
 import { cacheAndOpenNewSurvey, fakeKeyboard, mockTaxa } from './helpers.js';
 
 const closeSearch = (page: Page) =>
@@ -15,7 +15,7 @@ test.describe('autocomplete full-screen search on a phone', () => {
   test.beforeEach(async ({ page, protocolRkey }) => {
     await fakeKeyboard(page, visibleTop, visibleHeight);
     await mockTaxa(page);
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.getByRole('button', { name: 'Add incidental' }).click();
   });
 
@@ -161,7 +161,7 @@ test.describe('autocomplete full-screen search on a phone', () => {
 test('wider screens keep the popover', async ({ page, protocolRkey }) => {
   await page.setViewportSize({ width: 1024, height: 768 });
   await mockTaxa(page);
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
   await page.getByRole('button', { name: 'Add incidental' }).click();
   await page.getByPlaceholder('Search taxa…').click();
   await page.getByPlaceholder('Search taxa…').fill('Lupinus');

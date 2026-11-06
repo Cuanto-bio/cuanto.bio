@@ -55,6 +55,13 @@ steps:
         "$RUNNER_IMAGE" sleep infinity
       docker exec runner npm i -g pnpm@11
 
+  # The spindle docs don't say what a microVM gets, and Playwright sizes its
+  # worker pool from the core count the runner container sees.
+  - name: "Report resources"
+    command: |
+      echo "guest: $(nproc) cores"; free -m
+      echo "runner: $(docker exec runner nproc) cores"
+
   - name: "Install dependencies"
     command: docker exec runner pnpm install --frozen-lockfile
 

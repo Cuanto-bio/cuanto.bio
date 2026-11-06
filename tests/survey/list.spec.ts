@@ -27,8 +27,13 @@ test('/surveys shows location name from JSONB record', async ({
 
   try {
     await page.goto('/surveys');
-    await expect(page.getByText('Public Test Meadow')).toBeVisible();
-    await expect(page.getByText('Test Protocol')).toBeVisible();
+    // /surveys lists every public survey, including ones other workers are
+    // seeding with the same protocol title, so look only inside this one's card.
+    const card = page
+      .getByRole('listitem')
+      .filter({ hasText: 'Public Test Meadow' });
+    await expect(card).toBeVisible();
+    await expect(card.getByText('Test Protocol')).toBeVisible();
   } finally {
     await teardownDid(sql, PUBLIC_DID);
   }

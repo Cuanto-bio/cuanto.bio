@@ -1,9 +1,15 @@
 import type { Page } from '@playwright/test';
-import { expect, test } from '../fixtures.js';
+import {
+  expect,
+  SURVEY_DID,
+  SURVEY_HANDLE,
+  SURVEY_URL,
+  test,
+} from '../fixtures.js';
 import { cacheAndOpenNewSurvey, confirmFinishSurvey } from './helpers.js';
 
-const HANDLE = 'user-survey-spec';
-const DID = 'did:test:survey-spec';
+const HANDLE = SURVEY_HANDLE;
+const DID = SURVEY_DID;
 const LOCATION_PLACEHOLDER = '[placeholder="e.g. Mission Dolores Park"]';
 const OCC_NSID = 'bio.lexicons.temp.v0-1.occurrence';
 const REMARK_NSID = 'bio.lexicons.temp.v0-1.remark';
@@ -47,7 +53,7 @@ test('a remark on a counted target is written as its own record and shown on the
   await expect(targetRow(page).getByLabel('Has remarks')).toBeVisible();
   await confirmFinishSurvey(page);
 
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
   await expect(page.getByText('One sapling by the gate.')).toBeVisible();
 
   const [occ] = await sql<
@@ -73,7 +79,7 @@ test('editing a target remark rewrites it, and clearing it deletes the record', 
   await page.fill(LOCATION_PLACEHOLDER, 'Edit Occurrence Remark Park');
   await editTarget(page, '2', 'First draft.');
   await confirmFinishSurvey(page);
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
   const rkey = page.url().split('/').pop();
 
   await openEdit(page, rkey);
@@ -112,7 +118,7 @@ test('removing a target from a survey deletes its remark too', async ({
   await page.fill(LOCATION_PLACEHOLDER, 'Remove Occurrence Remark Park');
   await editTarget(page, '2', 'Soon gone.');
   await confirmFinishSurvey(page);
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
   const rkey = page.url().split('/').pop();
 
   await openEdit(page, rkey);
@@ -159,7 +165,7 @@ test('editing remark text keeps a license we do not offer', async ({
   await page.locator('#eventRemark').fill('Survey draft.');
   await editTarget(page, '2', 'Target draft.');
   await confirmFinishSurvey(page);
-  await expect(page).toHaveURL(/\/app\/surveys\/user-survey-spec\/\w+/);
+  await expect(page).toHaveURL(SURVEY_URL);
   const rkey = page.url().split('/').pop();
   await sql`
     UPDATE remarks SET record = jsonb_set(record, '{license}', ${sql.json(CUSTOM)})

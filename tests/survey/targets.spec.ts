@@ -1,5 +1,5 @@
 import { devices } from '@playwright/test';
-import { expect, test } from '../fixtures.js';
+import { expect, SURVEY_DID, SURVEY_HANDLE, test } from '../fixtures.js';
 import {
   cacheAndOpenNewSurvey,
   seedExtraTargets,
@@ -13,7 +13,7 @@ test.describe('target search filter', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await expect(page.getByPlaceholder('Search targets…')).toBeVisible();
   });
 
@@ -21,7 +21,7 @@ test.describe('target search filter', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.getByPlaceholder('Search targets…').fill('Quercus');
     await expect(
       page.getByText('Coast live oak (Quercus agrifolia)'),
@@ -33,7 +33,7 @@ test.describe('target search filter', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.getByPlaceholder('Search targets…').fill('coast');
     await expect(
       page.getByText('Coast live oak (Quercus agrifolia)'),
@@ -45,7 +45,7 @@ test.describe('target search filter', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.getByPlaceholder('Search targets…').fill('bird');
     await expect(page.getByText('All birds')).toBeVisible();
     await expect(page.getByText('Quercus agrifolia')).not.toBeVisible();
@@ -55,7 +55,7 @@ test.describe('target search filter', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await expect(
       page.getByText('Coast live oak (Quercus agrifolia)'),
     ).toBeVisible();
@@ -65,7 +65,7 @@ test.describe('target search filter', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     const searchInput = page.getByPlaceholder('Search targets…');
     await searchInput.fill('Quercus');
     await expect(page.getByText('All birds')).not.toBeVisible();
@@ -78,7 +78,7 @@ test.describe('target search filter', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.getByPlaceholder('Search targets…').fill('zzznomatch');
     await expect(page.getByText(/No targets match/)).toBeVisible();
   });
@@ -87,7 +87,7 @@ test.describe('target search filter', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.getByPlaceholder('Search targets…').fill('agrifolia ');
     await expect(
       page.getByText('Coast live oak (Quercus agrifolia)'),
@@ -99,7 +99,7 @@ test.describe('target search filter', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.getByPlaceholder('Search targets…').fill('fishers');
     await expect(
       page.getByText("Fisher's Aeolid (Orienthella piunca)"),
@@ -111,7 +111,7 @@ test.describe('target search filter', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.getByPlaceholder('Search targets…').fill('fishers-aeolid');
     await expect(
       page.getByText("Fisher's Aeolid (Orienthella piunca)"),
@@ -141,7 +141,7 @@ test.describe('target sort and filter dropdown', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await openDropdown(page);
     await page.getByRole('menuitemradio', { name: 'Scientific name' }).click();
     await expect(targetList(page).locator('li').first()).toContainText(
@@ -153,7 +153,7 @@ test.describe('target sort and filter dropdown', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await openDropdown(page);
     await page.getByRole('menuitemradio', { name: 'Common name' }).click();
     await expect(targetList(page).locator('li').first()).toContainText(
@@ -174,7 +174,7 @@ test.describe('target sort and filter dropdown', () => {
     };
     const papilionoidea =
       'Animalia | Arthropoda | Hexapoda | Insecta | Pterygota | Lepidoptera | Papilionoidea';
-    await seedTaxonTargets(sql, 'did:test:survey-spec', protocolRkey, [
+    await seedTaxonTargets(sql, SURVEY_DID, protocolRkey, [
       {
         scientificName: 'Papilio glaucus',
         taxonRank: 'species',
@@ -212,7 +212,7 @@ test.describe('target sort and filter dropdown', () => {
     protocolRkey,
   }) => {
     await seedButterflies(sql, protocolRkey);
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await openDropdown(page);
     await page.getByRole('menuitemradio', { name: 'Taxonomic' }).click();
     await expect(targetList(page).locator('li')).toHaveText([
@@ -245,7 +245,7 @@ test.describe('target sort and filter dropdown', () => {
     protocolRkey,
   }) => {
     await seedButterflies(sql, protocolRkey);
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await openDropdown(page);
     await page.getByRole('menuitemradio', { name: 'Taxonomic' }).click();
     await page.keyboard.press('Escape');
@@ -271,7 +271,7 @@ test.describe('target sort and filter dropdown', () => {
     protocolRkey,
   }) => {
     await seedButterflies(sql, protocolRkey);
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await openDropdown(page);
     await page.getByRole('menuitemradio', { name: 'Taxonomic' }).click();
     await page.keyboard.press('Escape');
@@ -289,7 +289,7 @@ test.describe('target sort and filter dropdown', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await expect(targetList(page).locator('li')).toHaveCount(3);
     await expect(page.getByRole('heading', { name: 'Other' })).toHaveCount(0);
   });
@@ -298,7 +298,7 @@ test.describe('target sort and filter dropdown', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.locator('[aria-label="Increase count"]').nth(0).click();
     await page.getByRole('button', { name: 'Only counted' }).click();
     await expect(page.getByText('Coast live oak')).toBeVisible();
@@ -309,7 +309,7 @@ test.describe('target sort and filter dropdown', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page
       .getByRole('button', { name: /Only counted/ })
       .click({ force: true });
@@ -322,7 +322,7 @@ test.describe('target sort and filter dropdown', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.locator('[aria-label="Increase count"]').nth(0).click();
     await page.getByPlaceholder('Search targets…').fill('coast');
     await page.getByRole('button', { name: /Only counted/ }).click();
@@ -333,7 +333,7 @@ test.describe('target sort and filter dropdown', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.locator('[aria-label="Increase count"]').nth(0).click();
     await page.getByRole('button', { name: /Only counted/ }).click();
     await expect(page.getByText('All birds')).not.toBeVisible();
@@ -345,7 +345,7 @@ test.describe('target sort and filter dropdown', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     await page.getByPlaceholder('Search targets…').fill('coast');
     await expect(page.getByText('All birds')).not.toBeVisible();
     await page.getByRole('button', { name: 'Show all targets' }).click();
@@ -357,7 +357,7 @@ test.describe('target sort and filter dropdown', () => {
     page,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
     // Count "All birds" so "Only counted" is enabled, then turn it on.
     await page
       .locator('li')
@@ -392,7 +392,7 @@ test('clearing a search does not flash counted targets', async ({
   page,
   protocolRkey,
 }) => {
-  await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+  await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
 
   // Increment "All birds" once
   const allBirdsItem = page.locator('li').filter({ hasText: 'All birds' });
@@ -436,8 +436,8 @@ test.describe('target search focus scroll', () => {
     sql,
     protocolRkey,
   }) => {
-    await seedExtraTargets(sql, 'did:test:survey-spec', protocolRkey, 30);
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await seedExtraTargets(sql, SURVEY_DID, protocolRkey, 30);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
 
     // Reset to the top so the bar sits well below the viewport top.
     await page.locator('.mobile-scroll').evaluate((el) => {
@@ -464,8 +464,8 @@ test.describe('target search focus scroll', () => {
     sql,
     protocolRkey,
   }) => {
-    await seedExtraTargets(sql, 'did:test:survey-spec', protocolRkey, 30);
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await seedExtraTargets(sql, SURVEY_DID, protocolRkey, 30);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
 
     // A pin deferred to rAF lands after the browser's own scroll-into-view for
     // the focused element, so iOS scrolls by the distance it measured before
@@ -497,8 +497,8 @@ test.describe('target search focus scroll', () => {
     sql,
     protocolRkey,
   }) => {
-    await seedExtraTargets(sql, 'did:test:survey-spec', protocolRkey, 30);
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await seedExtraTargets(sql, SURVEY_DID, protocolRkey, 30);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
 
     const search = page.getByPlaceholder('Search targets…');
     await search.focus();
@@ -520,8 +520,8 @@ test.describe('target search focus scroll', () => {
     sql,
     protocolRkey,
   }) => {
-    await seedExtraTargets(sql, 'did:test:survey-spec', protocolRkey, 30);
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await seedExtraTargets(sql, SURVEY_DID, protocolRkey, 30);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
 
     // Narrow the list to the one counted target, so the scrollable height is
     // far shorter than the distance the pin is about to scroll.
@@ -544,8 +544,8 @@ test.describe('target search focus scroll', () => {
     sql,
     protocolRkey,
   }) => {
-    await seedExtraTargets(sql, 'did:test:survey-spec', protocolRkey, 30);
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await seedExtraTargets(sql, SURVEY_DID, protocolRkey, 30);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
 
     const search = page.getByPlaceholder('Search targets…');
     await search.focus();
@@ -570,8 +570,8 @@ test.describe('target search focus scroll (desktop)', () => {
     sql,
     protocolRkey,
   }) => {
-    await seedExtraTargets(sql, 'did:test:survey-spec', protocolRkey, 30);
-    await cacheAndOpenNewSurvey(page, 'user-survey-spec', protocolRkey);
+    await seedExtraTargets(sql, SURVEY_DID, protocolRkey, 30);
+    await cacheAndOpenNewSurvey(page, SURVEY_HANDLE, protocolRkey);
 
     const search = page.getByPlaceholder('Search targets…');
     await search.scrollIntoViewIfNeeded();

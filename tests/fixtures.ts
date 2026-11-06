@@ -8,6 +8,21 @@ const TEST_DB_URL = 'postgresql://cuanto:cuanto@localhost:5432/cuanto_test';
 
 let sessionSql: Sql | undefined;
 
+/**
+ * The account the `protocolRkey` fixture signs in as and seeds a protocol for.
+ *
+ * One per worker, because the fixture's teardown deletes everything this DID
+ * owns: shared across parallel workers, one test's teardown would wipe the
+ * protocol, surveys and session of a test still running in another worker.
+ * TEST_PARALLEL_INDEX runs from 0 to workers - 1 and Playwright sets it in each
+ * worker before loading test files. It is unset only in the runner process
+ * (e.g. global setup), which never signs in as this account.
+ */
+export const SURVEY_DID = `did:test:survey-spec-w${process.env.TEST_PARALLEL_INDEX ?? 0}`;
+export const SURVEY_HANDLE = `user-${SURVEY_DID.split(':').pop()}`;
+/** Matches the page a survey by SURVEY_DID lands on once it has been saved. */
+export const SURVEY_URL = new RegExp(`/app/surveys/${SURVEY_HANDLE}/\\w+`);
+
 const FAKE_CID = 'bafyreids4hmf6hmplkmcvjn57gqxq3gj2lspkutktkj4w53hnnqavtcr34';
 
 export async function seedProtocol(
@@ -444,7 +459,7 @@ export const test = base.extend<TestFixtures>({
   },
 
   protocolRkey: async ({ sql, context }, use) => {
-    const did = 'did:test:survey-spec';
+    const did = SURVEY_DID;
 
     await context.addCookies([await sessionCookie(did)]);
 
