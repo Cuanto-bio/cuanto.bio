@@ -1957,6 +1957,7 @@ function displayCount(qty: undefined | string | number) {
           onQueryChange={(q) => (incidentalPlaceholder = q)}
           portalTarget={incidentalPortalTarget}
           initialValue={incidentalPlaceholder || undefined}
+          fullScreenOnMobile
         />
       {/if}
     {:else}

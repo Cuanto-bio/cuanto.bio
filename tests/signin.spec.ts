@@ -40,3 +40,28 @@ test('selecting a handle suggestion closes the popover and keeps it closed', asy
     page.locator('button', { hasText: 'alice.bsky.social' }),
   ).toHaveCount(0);
 });
+
+test('handle suggestions use the popover, not the full-screen search', async ({
+  page,
+}) => {
+  await page.route('**/xrpc/app.bsky.actor.searchActorsTypeahead**', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ actors: [MOCK_ACTOR] }),
+    }),
+  );
+
+  await page.goto('/auth/signin');
+  // Let the page hydrate so the tap reaches the component
+  await page.waitForLoadState('networkidle');
+  const handleInput = page.locator('input[name="handle"]');
+  await handleInput.tap();
+  await handleInput.pressSequentially('alice.b');
+
+  await expect(
+    page.locator('button', { hasText: 'alice.bsky.social' }).first(),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Close search' })).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+});

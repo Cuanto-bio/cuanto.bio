@@ -21,6 +21,7 @@ interface Props {
   portalTarget?: HTMLElement;
   initialValue?: string;
   ref?: HTMLInputElement | null;
+  fullScreenOnMobile?: boolean;
 }
 
 let {
@@ -30,6 +31,7 @@ let {
   portalTarget,
   initialValue,
   ref = $bindable(null),
+  fullScreenOnMobile = false,
 }: Props = $props();
 
 const online = useOnline();
@@ -63,6 +65,7 @@ function handleSelect(result: TaxonResult) {
   items={search.results}
   onselect={handleSelect}
   {portalTarget}
+  {fullScreenOnMobile}
   loading={search.searching}
 >
   {#snippet item(result)}

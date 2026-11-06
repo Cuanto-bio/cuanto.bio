@@ -98,6 +98,39 @@ export async function cacheAndOpenNewSurvey(
   await page.waitForSelector('text=Finish Survey', { state: 'visible' });
 }
 
+// Same page of results the iNat-backed endpoint returns (per_page: 10)
+export async function mockTaxa(page: Page) {
+  await page.route('**/api/taxa*', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        results: Array.from({ length: 10 }, (_, i) => ({
+          inatId: 1000 + i,
+          scientificName: `Lupinus number${i}`,
+          taxonRank: 'species',
+          commonName: `Test lupine ${i}`,
+          kingdom: 'Plantae',
+          taxonID: `https://www.inaturalist.org/taxa/${1000 + i}`,
+        })),
+      }),
+    }),
+  );
+}
+
+// Shrinks the visible area as an on-screen keyboard would: innerHeight does not
+// shrink for the keyboard, visualViewport does. Must run before navigating.
+export async function fakeKeyboard(page: Page, top: number, height: number) {
+  await page.addInitScript(
+    ({ top, height }) => {
+      const viewport = window.visualViewport;
+      Object.defineProperty(viewport, 'height', { get: () => height });
+      Object.defineProperty(viewport, 'offsetTop', { get: () => top });
+    },
+    { top, height },
+  );
+}
+
 // Opens the finish confirmation dialog and clicks Finish to submit.
 export async function confirmFinishSurvey(page: Page) {
   await page.getByRole('button', { name: 'Finish Survey' }).click();
