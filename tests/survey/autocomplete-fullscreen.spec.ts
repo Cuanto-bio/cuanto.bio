@@ -50,6 +50,27 @@ test.describe('autocomplete full-screen search on a phone', () => {
     );
   });
 
+  test('the search header clears the status bar in an edge-to-edge app', async ({
+    page,
+  }) => {
+    // The native shell draws under the status bar (viewport-fit=cover)
+    const statusBar = 40;
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', {
+      insets: { top: statusBar },
+    });
+
+    const input = page.getByPlaceholder('Search taxa…');
+    await input.click();
+    await input.fill('Lupinus');
+    await expect(closeSearch(page)).toBeVisible();
+
+    const back = await closeSearch(page).boundingBox();
+    const field = await input.boundingBox();
+    expect(back?.y).toBeGreaterThanOrEqual(statusBar);
+    expect(field?.y).toBeGreaterThanOrEqual(statusBar);
+  });
+
   test('a result can be picked from the bottom of the list', async ({
     page,
   }) => {

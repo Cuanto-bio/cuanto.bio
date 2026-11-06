@@ -101,14 +101,20 @@ function updateDropdownPosition() {
   // A transformed ancestor (e.g. a sheet) re-anchors position: fixed to itself
   const origin = fixedOrigin?.getBoundingClientRect();
   // Cover the whole layout viewport so nothing behind shows while the keyboard
-  // animates, and pad the content into the part the keyboard leaves visible
+  // animates, and pad the content into the part the keyboard leaves visible.
+  // Being fixed, this escapes .mobile-main's safe-area padding, so edge-to-edge
+  // (viewport-fit=cover) it needs its own to stay clear of the status bar and
+  // gesture bar.
+  const keyboardHeight = Math.max(window.innerHeight - visibleBottom, 0);
   fullScreenStyle = [
     `top: ${-(origin?.top ?? 0)}px`,
     `left: ${-(origin?.left ?? 0)}px`,
     `width: ${window.innerWidth}px`,
     `height: ${window.innerHeight}px`,
-    `padding-top: ${visibleTop}px`,
-    `padding-bottom: ${Math.max(window.innerHeight - visibleBottom, 0)}px`,
+    `padding-top: calc(${visibleTop}px + env(safe-area-inset-top, 0px))`,
+    `padding-bottom: max(${keyboardHeight}px, env(safe-area-inset-bottom, 0px))`,
+    'padding-left: env(safe-area-inset-left, 0px)',
+    'padding-right: env(safe-area-inset-right, 0px)',
   ].join('; ');
   const spaceBelow = visibleBottom - rect.bottom;
   const spaceAbove = rect.top - visibleTop;
