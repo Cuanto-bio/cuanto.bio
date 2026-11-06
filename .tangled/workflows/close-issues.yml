@@ -5,13 +5,15 @@ when:
 
 # nixery pulls an image built to order from the dependency list below, the
 # same engine tg's own CI uses to build itself. We need nix (to build tg from
-# its flake), git (to read the triggering commit), and jq (to parse tg's
-# --json output).
+# its flake), git (to read the triggering commit), gnugrep (to scan it for
+# closing references; the image has coreutils but no grep), and jq (to parse
+# tg's --json output).
 engine: nixery
 dependencies:
   nixpkgs:
     - nix
     - git
+    - gnugrep
     - jq
 
 environment:
@@ -49,12 +51,15 @@ steps:
       # number IS the record key (org.tangled.track.ticket/<n>), so a scanned
       # "#<n>" is passed straight to tg with no number-to-key lookup.
       msg=$(git log -1 --format=%B "$TANGLED_SHA")
-      # grep exits 1 on no match, and pipefail is on: `|| true` turns "found
-      # nothing" into an empty $refs instead of aborting the step.
+      # grep exits 1 on no match, and pipefail is on: tolerating exactly that
+      # status turns "found nothing" into an empty $refs instead of aborting the
+      # step. Anything else (e.g. 127, grep missing from the image) still fails
+      # the step; a blanket `|| true` here once hid exactly that and let the
+      # workflow report success without closing anything.
       refs=$(printf '%s\n' "$msg" \
         | grep -oiE '(close[sd]?|fix(e[sd])?|resolve[sd]?)[[:space:]]*:?[[:space:]]*#[0-9]+' \
         | grep -oE '[0-9]+' \
-        | sort -un || true)
+        | sort -un) || [ $? -eq 1 ]
 
       if [ -z "$refs" ]; then
         echo "No closing references in commit $TANGLED_SHA"
