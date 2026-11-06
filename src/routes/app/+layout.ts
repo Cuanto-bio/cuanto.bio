@@ -5,6 +5,7 @@ import { invalidateAll } from '$app/navigation';
 import { page } from '$app/state';
 import { isSignInPath, signInPath } from '$lib/auth/signin';
 import { failFastWhenUnreachable } from '$lib/composables/online.svelte';
+import { whenHydrated } from '$lib/hydration';
 import {
   clearIdbUser,
   getIdbUser,
@@ -86,8 +87,16 @@ let serverAnswer: MeResponse | 'signed-out' | undefined;
  *   them back out right after they sign in again.
  * Either way the cache has been corrected by then, which is all the next
  * load of that page needs.
+ *
+ * On a full page load the answer can arrive before the first page is on
+ * screen, while page.url is still a placeholder and invalidateAll has no
+ * route to re-run, so this waits for that before deciding.
  */
-function rerunLoadsWith(answer: MeResponse | 'signed-out', loadedUrl: URL) {
+async function rerunLoadsWith(
+  answer: MeResponse | 'signed-out',
+  loadedUrl: URL,
+) {
+  await whenHydrated();
   if (
     page.url.pathname !== loadedUrl.pathname ||
     page.url.search !== loadedUrl.search
@@ -152,7 +161,7 @@ async function checkMeInBackground(
       // else signed in, with no sign-out in between): the page is rendering
       // as the wrong user, which gets ownership checks wrong, so this can't
       // wait for the next navigation the way a new handle or avatar can.
-      if (cached.did !== user.did) rerunLoadsWith(user, loadedUrl);
+      if (cached.did !== user.did) void rerunLoadsWith(user, loadedUrl);
       return user.needsLexiconMigration;
     }
     if (res.status === 401) {
@@ -163,7 +172,7 @@ async function checkMeInBackground(
       } catch {
         // Best-effort, as above: the re-run goes by the server's answer.
       }
-      rerunLoadsWith('signed-out', loadedUrl);
+      void rerunLoadsWith('signed-out', loadedUrl);
     }
   } catch {
     // Unreachable; the page keeps the cached user.

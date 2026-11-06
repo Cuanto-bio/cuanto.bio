@@ -20,6 +20,7 @@ import { Toaster } from '$lib/components/ui/sonner';
 import { useOnline } from '$lib/composables/online.svelte';
 import { captureClientDiagnostics } from '$lib/diagnostics/errors';
 import { startRenderWatchdog } from '$lib/diagnostics/renderWatchdog.svelte';
+import { markHydrated } from '$lib/hydration';
 import { isNative } from '$lib/platform';
 import { install } from '$lib/pwa/install.svelte';
 import {
@@ -50,6 +51,10 @@ afterNavigate(({ from, to }) => {
 });
 
 onMount(() => {
+  // SvelteKit sets `page` before mounting the root, so the first page is on
+  // screen now. See $lib/hydration.
+  markHydrated();
+
   // Both of these live at the root because what they watch for is app-wide: the
   // UI can silently stop tracking state, and when it does, the only witness is a
   // surveyor in a field who force quits to keep working.

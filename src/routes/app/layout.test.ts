@@ -21,6 +21,13 @@ vi.mock('$app/navigation', () => ({
 const page = vi.hoisted(() => ({ url: new URL('https://cuanto.bio/app') }));
 vi.mock('$app/state', () => ({ page }));
 
+// Whether the app's first page is on screen yet. Tests that start before then
+// replace `promise`; beforeEach defaults it to already hydrated.
+const hydration = vi.hoisted(() => ({ promise: Promise.resolve() }));
+vi.mock('$lib/hydration', () => ({
+  whenHydrated: () => hydration.promise,
+}));
+
 const syncOfflineData = vi.fn();
 vi.mock('$lib/offline/sync', () => ({
   syncOfflineData: (...args: unknown[]) => syncOfflineData(...args),
@@ -88,6 +95,7 @@ beforeEach(() => {
   invalidateAll.mockReset().mockResolvedValue(undefined);
   // Most tests here load /app/account as the page being shown.
   page.url = URL_APP_ACCOUNT;
+  hydration.promise = Promise.resolve();
 });
 
 afterEach(() => {
@@ -263,6 +271,40 @@ describe('/app layout auth guard', () => {
           url: URL_APP_ACCOUNT,
         } as unknown as Parameters<typeof load>[0]),
       ).resolves.toEqual(USER);
+    });
+
+    test('a revoked session found before the first page is on screen still hits the sign-in wall', async () => {
+      // On a full page load this guard runs before SvelteKit has put the page
+      // on screen, and until it has, page.url is a placeholder rather than
+      // the URL being loaded. A 401 that lands in that window must not be
+      // mistaken for the user having moved on and dropped.
+      getIdbUser.mockResolvedValue({ ...USER });
+      page.url = new URL('a:');
+      let finishHydrating!: () => void;
+      hydration.promise = new Promise((resolve) => {
+        finishHydrating = resolve;
+      });
+      const fetchFn = vi
+        .fn()
+        .mockResolvedValue(new Response(null, { status: 401 }));
+
+      await load({
+        fetch: fetchFn,
+        url: URL_APP_ACCOUNT,
+      } as unknown as Parameters<typeof load>[0]);
+      await vi.waitFor(() => expect(clearIdbUser).toHaveBeenCalled());
+      // Too early: there is no current route for invalidateAll to re-run.
+      expect(invalidateAll).not.toHaveBeenCalled();
+
+      page.url = URL_APP_ACCOUNT;
+      finishHydrating();
+      await vi.waitFor(() => expect(invalidateAll).toHaveBeenCalled());
+      await expect(
+        load({
+          fetch: fetchFn,
+          url: URL_APP_ACCOUNT,
+        } as unknown as Parameters<typeof load>[0]),
+      ).rejects.toMatchObject({ status: 302, location: '/auth/signin' });
     });
 
     test('a revoked session found by a link preload does not redirect the page being shown', async () => {
