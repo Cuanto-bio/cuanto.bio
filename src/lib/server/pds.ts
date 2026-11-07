@@ -1,3 +1,5 @@
+import { lookup } from 'node:dns/promises';
+import { BlockList } from 'node:net';
 import { IdResolver } from '@atproto/identity';
 import {
   OAuthResponseError,
@@ -34,6 +36,44 @@ export class PdsScopeInsufficientError extends PdsSessionExpiredError {
   }
 }
 
+// Thrown when a DID names a PDS we won't send requests to: one whose host is,
+// or resolves to, a private, loopback, link-local or otherwise non-public
+// address. Anyone can publish a did:web naming any address, so without this
+// check the server could be pointed at its own network.
+export class PdsHostRefusedError extends Error {
+  constructor(pdsUrl: string) {
+    super(`Refusing to contact PDS at ${pdsUrl}: not a public address`);
+  }
+}
+
+const NON_PUBLIC_ADDRESSES = new BlockList();
+for (const [net, prefix] of [
+  ['0.0.0.0', 8], // "this" network
+  ['10.0.0.0', 8], // private
+  ['100.64.0.0', 10], // carrier-grade NAT
+  ['127.0.0.0', 8], // loopback
+  ['169.254.0.0', 16], // link-local, incl. cloud metadata endpoints
+  ['172.16.0.0', 12], // private
+  ['192.0.0.0', 24], // IETF protocol assignments
+  ['192.168.0.0', 16], // private
+  ['198.18.0.0', 15], // benchmarking
+  ['224.0.0.0', 4], // multicast
+  ['240.0.0.0', 4], // reserved, incl. broadcast
+] as const) {
+  NON_PUBLIC_ADDRESSES.addSubnet(net, prefix, 'ipv4');
+}
+for (const [net, prefix] of [
+  ['::', 128], // unspecified
+  ['::1', 128], // loopback
+  ['fc00::', 7], // unique local
+  ['fe80::', 10], // link-local
+  ['ff00::', 8], // multicast
+] as const) {
+  NON_PUBLIC_ADDRESSES.addSubnet(net, prefix, 'ipv6');
+}
+// BlockList matches IPv4-mapped IPv6 addresses (::ffff:127.0.0.1) against the
+// IPv4 rules, so those need no rules of their own.
+
 export function isPdsSessionError(err: unknown): boolean {
   if (err instanceof TokenRevokedError) return true;
   if (err instanceof TokenRefreshError) return true;
@@ -58,6 +98,33 @@ let mockSeq = 0;
 const FAKE_CID = 'bafyreids4hmf6hmplkmcvjn57gqxq3gj2lspkutktkj4w53hnnqavtcr34';
 
 const idResolver = new IdResolver();
+
+/**
+ * The PDS URL a DID names, once its host is known to resolve only to public
+ * addresses. This checks the addresses at resolution time; the fetch that
+ * follows does its own DNS lookup, so a host that answers differently the
+ * second time (DNS rebinding) can still get through.
+ */
+async function resolvePdsUrl(did: string): Promise<string> {
+  const { pds } = await idResolver.did.resolveAtprotoData(did);
+  // URL keeps the brackets around an IPv6 literal host; lookup wants it bare.
+  const host = new URL(pds).hostname.replace(/^\[(.*)\]$/, '$1');
+  let addresses: { address: string; family: number }[];
+  try {
+    addresses = await lookup(host, { all: true });
+  } catch {
+    throw new PdsHostRefusedError(pds);
+  }
+  if (
+    addresses.length === 0 ||
+    addresses.some(({ address, family }) =>
+      NON_PUBLIC_ADDRESSES.check(address, family === 6 ? 'ipv6' : 'ipv4'),
+    )
+  ) {
+    throw new PdsHostRefusedError(pds);
+  }
+  return pds;
+}
 
 export interface AtRecord {
   uri: string;
@@ -126,8 +193,7 @@ export async function listAtRecords(
   did: string,
   collection: string,
 ): Promise<AtRecord[]> {
-  const data = await idResolver.did.resolveAtprotoData(did);
-  const pdsUrl = data.pds;
+  const pdsUrl = await resolvePdsUrl(did);
   const all: AtRecord[] = [];
   let cursor: string | undefined;
 
@@ -156,8 +222,7 @@ export async function listAtRecords(
 
 export async function fetchAtRecord(atUri: string): Promise<AtRecord | null> {
   const { did, collection, rkey } = parseAtUri(atUri);
-  const data = await idResolver.did.resolveAtprotoData(did);
-  const pdsUrl = data.pds;
+  const pdsUrl = await resolvePdsUrl(did);
 
   const url = new URL(`${pdsUrl}/xrpc/com.atproto.repo.getRecord`);
   url.searchParams.set('repo', did);
@@ -297,8 +362,7 @@ export async function fetchBlob(did: string, cid: string): Promise<Response> {
   if (process.env.PDS_MOCK === 'true') {
     return new Response('', { status: 200 });
   }
-  const data = await idResolver.did.resolveAtprotoData(did);
-  const pdsUrl = data.pds;
+  const pdsUrl = await resolvePdsUrl(did);
   const url = new URL(`${pdsUrl}/xrpc/com.atproto.sync.getBlob`);
   url.searchParams.set('did', did);
   url.searchParams.set('cid', cid);

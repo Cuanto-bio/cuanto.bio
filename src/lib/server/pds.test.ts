@@ -21,13 +21,30 @@ vi.mock('$lib/server/logger', () => ({
   default: { child: () => mockLog },
 }));
 
+const mockResolveAtprotoData = vi.hoisted(() => vi.fn());
+vi.mock('@atproto/identity', () => ({
+  IdResolver: class {
+    did = { resolveAtprotoData: mockResolveAtprotoData };
+  },
+}));
+
+const mockLookup = vi.hoisted(() => vi.fn());
+vi.mock('node:dns/promises', () => ({
+  default: { lookup: mockLookup },
+  lookup: mockLookup,
+}));
+
 import sql from '$lib/server/db';
 import { getClient, isScopeSufficient } from './auth';
 import {
   createRecord,
+  fetchAtRecord,
   fetchAvatarUrl,
+  fetchBlob,
   fetchBskyProfile,
   isPdsSessionError,
+  listAtRecords,
+  PdsHostRefusedError,
   PdsScopeInsufficientError,
   PdsSessionExpiredError,
 } from './pds';
@@ -306,5 +323,86 @@ describe('fetchAvatarUrl', () => {
     );
 
     expect(await fetchAvatarUrl('did:plc:test')).toBeNull();
+  });
+});
+
+describe('PDS host checks', () => {
+  const DID = 'did:web:example.com';
+
+  function pdsAt(pds: string, addresses: string[] = []) {
+    mockResolveAtprotoData.mockResolvedValue({ did: DID, pds, handle: 'h' });
+    mockLookup.mockResolvedValue(
+      addresses.map((address) => ({
+        address,
+        family: address.includes(':') ? 6 : 4,
+      })),
+    );
+  }
+
+  let mockFetch: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    mockResolveAtprotoData.mockReset();
+    mockLookup.mockReset();
+    mockFetch = vi.fn().mockResolvedValue(new Response('ok'));
+    vi.stubGlobal('fetch', mockFetch);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  test.each([
+    ['loopback', 'http://127.0.0.1:2583', ['127.0.0.1']],
+    ['IPv6 loopback', 'http://[::1]:2583', ['::1']],
+    ['private', 'https://pds.internal', ['10.0.0.5']],
+    ['cloud metadata', 'http://169.254.169.254', ['169.254.169.254']],
+    ['carrier-grade NAT', 'https://pds.tail', ['100.100.1.1']],
+    ['IPv6 unique local', 'https://pds.v6', ['fd00::1']],
+    ['IPv4-mapped loopback', 'https://pds.mapped', ['::ffff:127.0.0.1']],
+    ['unspecified', 'http://0.0.0.0', ['0.0.0.0']],
+    [
+      'one private address of several',
+      'https://pds.mixed',
+      ['93.184.216.34', '192.168.1.2'],
+    ],
+  ])('fetchBlob refuses a %s PDS without fetching', async (_, pds, addrs) => {
+    pdsAt(pds, addrs);
+    await expect(fetchBlob(DID, 'bafy')).rejects.toBeInstanceOf(
+      PdsHostRefusedError,
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  test('fetchBlob refuses a PDS host that does not resolve', async () => {
+    pdsAt('https://nowhere.example', []);
+    await expect(fetchBlob(DID, 'bafy')).rejects.toBeInstanceOf(
+      PdsHostRefusedError,
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  test('fetchBlob fetches from a public PDS', async () => {
+    pdsAt('https://pds.example.com', ['93.184.216.34', '2606:2800:220:1::1']);
+    const resp = await fetchBlob(DID, 'bafy');
+    expect(resp.ok).toBe(true);
+    const url = new URL(String(mockFetch.mock.calls[0][0]));
+    expect(url.origin).toBe('https://pds.example.com');
+    expect(url.pathname).toBe('/xrpc/com.atproto.sync.getBlob');
+  });
+
+  test('fetchAtRecord refuses a private PDS', async () => {
+    pdsAt('https://pds.internal', ['10.0.0.5']);
+    await expect(
+      fetchAtRecord(`at://${DID}/bio.cuanto.survey/abc`),
+    ).rejects.toBeInstanceOf(PdsHostRefusedError);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  test('listAtRecords refuses a private PDS', async () => {
+    pdsAt('https://pds.internal', ['10.0.0.5']);
+    await expect(
+      listAtRecords(DID, 'bio.cuanto.survey'),
+    ).rejects.toBeInstanceOf(PdsHostRefusedError);
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 });

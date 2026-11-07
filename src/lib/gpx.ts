@@ -74,6 +74,21 @@ export function parseGpx(text: string): GpsTrackPoint[] {
   return points;
 }
 
+// The prolog may hold only an XML declaration, comments and whitespace before
+// a <gpx> root. Anything else there, like an xml-stylesheet instruction, could
+// turn the file into a page when a browser renders it.
+const GPX_PROLOG_AND_ROOT =
+  /^\uFEFF?(?:<\?xml\s[^?]*\?>)?(?:\s|<!--[\s\S]*?-->)*<gpx[\s/>]/;
+
+/**
+ * Whether text is shaped like a GPX document: a <gpx> root and no DOCTYPE. A
+ * shape check, not validation against the GPX schema.
+ */
+export function isGpxDocument(text: string): boolean {
+  if (/<!DOCTYPE/i.test(text)) return false;
+  return GPX_PROLOG_AND_ROOT.test(text);
+}
+
 export function generateGpx(name: string, points: GpsTrackPoint[]): string {
   const lines: string[] = [
     '<?xml version="1.0" encoding="UTF-8"?>',

@@ -8,11 +8,13 @@ vi.mock('$lib/server/pds', () => {
     }
   }
   class PdsScopeInsufficientError extends PdsSessionExpiredError {}
+  class PdsHostRefusedError extends Error {}
   return {
     uploadBlob: vi.fn(),
     fetchBlob: vi.fn(),
     PdsSessionExpiredError,
     PdsScopeInsufficientError,
+    PdsHostRefusedError,
   };
 });
 
@@ -22,7 +24,12 @@ vi.mock('$lib/server/db/media', () => ({
 
 import { MEDIA_MAX_BYTES } from '$lib/media';
 import { isIndexedMediaBlob } from '$lib/server/db/media';
-import { fetchBlob, PdsSessionExpiredError, uploadBlob } from '$lib/server/pds';
+import {
+  fetchBlob,
+  PdsHostRefusedError,
+  PdsSessionExpiredError,
+  uploadBlob,
+} from '$lib/server/pds';
 import { GET, POST } from './+server';
 
 const DID = 'did:test:blobs-image';
@@ -181,6 +188,14 @@ describe('GET /api/blobs/image', () => {
     expect(resp.status).toBe(404);
     expect(isIndexedMediaBlob).toHaveBeenCalledWith(DID, 'bafy');
     expect(fetchBlob).not.toHaveBeenCalled();
+  });
+
+  test('502 when the PDS host is refused', async () => {
+    vi.mocked(fetchBlob).mockRejectedValue(
+      new PdsHostRefusedError('http://127.0.0.1'),
+    );
+    const resp = await get(`did=${DID}&cid=bafy`);
+    expect(resp.status).toBe(502);
   });
 
   test('422 without did or cid', async () => {

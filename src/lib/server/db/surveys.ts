@@ -678,6 +678,20 @@ export async function getSurveyOwnerDid(atUri: string): Promise<string | null> {
   return row?.did ?? null;
 }
 
+// Whether an indexed survey's track names this GPX blob, so the GPX proxy can
+// refuse to serve or fetch anything else.
+export async function isIndexedTrackBlob(
+  did: string,
+  cid: string,
+): Promise<boolean> {
+  const rows = await sql`
+    SELECT 1 FROM surveys
+    WHERE did = ${did} AND record->'track'->'gpx'->'ref'->>'$link' = ${cid}
+    LIMIT 1
+  `;
+  return rows.length > 0;
+}
+
 export async function deleteSurveyByAtUri(atUri: string): Promise<void> {
   await sql`DELETE FROM surveys WHERE at_uri = ${atUri}`;
 }

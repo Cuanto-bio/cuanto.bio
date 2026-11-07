@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { GpsTrackPoint } from './gpx';
-import { generateGpx, parseGpx, trackToBbox } from './gpx';
+import { generateGpx, isGpxDocument, parseGpx, trackToBbox } from './gpx';
 
 const t0 = new Date('2026-05-27T10:00:00.000Z').getTime();
 
@@ -154,5 +154,37 @@ describe('trackToBbox', () => {
       east: '-121',
       west: '-122.5',
     });
+  });
+});
+
+describe('isGpxDocument', () => {
+  test('accepts a GPX file this app generates', () => {
+    const gpx = generateGpx('t', [{ lat: 1, lng: 2, timestamp: 0 }]);
+    expect(isGpxDocument(gpx)).toBe(true);
+  });
+
+  test('accepts a bare root, a BOM, and comments before the root', () => {
+    expect(isGpxDocument('<gpx></gpx>')).toBe(true);
+    expect(
+      isGpxDocument('\uFEFF<?xml version="1.0"?>\n<!-- hi -->\n<gpx/>'),
+    ).toBe(true);
+  });
+
+  test('rejects a document whose root is not gpx', () => {
+    expect(
+      isGpxDocument('<html xmlns="http://www.w3.org/1999/xhtml"></html>'),
+    ).toBe(false);
+    expect(isGpxDocument('<gpxx></gpxx>')).toBe(false);
+    expect(isGpxDocument('not xml')).toBe(false);
+  });
+
+  // A stylesheet can turn the document into HTML, and a DTD can declare
+  // entities, so neither belongs in a track file.
+  test('rejects a stylesheet instruction or a DOCTYPE', () => {
+    expect(
+      isGpxDocument('<?xml-stylesheet href="x.xsl" type="text/xsl"?><gpx/>'),
+    ).toBe(false);
+    expect(isGpxDocument('<!DOCTYPE gpx [<!ENTITY a "b">]><gpx/>')).toBe(false);
+    expect(isGpxDocument('<gpx><!DOCTYPE x></gpx>')).toBe(false);
   });
 });

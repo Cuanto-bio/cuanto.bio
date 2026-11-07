@@ -1,30 +1,10 @@
 import { error, json } from '@sveltejs/kit';
 import { MEDIA_MAX_BYTES, MEDIA_MIME_TYPES, sniffImageType } from '$lib/media';
+import { fetchBlobOrBadGateway, readCapped } from '$lib/server/blob-proxy';
 import { isIndexedMediaBlob } from '$lib/server/db/media';
-import { type BlobRefResponse, fetchBlob, uploadBlob } from '$lib/server/pds';
+import { type BlobRefResponse, uploadBlob } from '$lib/server/pds';
 import { pdsAuthErrorResponse } from '$lib/server/pds-error-response';
 import type { RequestHandler } from './$types';
-
-// Reads a response body, or returns null once it passes `maxBytes`. Anyone can
-// ask for any DID here and a DID names its own PDS, so how much that server
-// sends is up to whoever runs it. No media record can hold more than the limit.
-async function readCapped(resp: Response, maxBytes: number) {
-  if (!resp.body) return null;
-  const reader = resp.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  let read = await reader.read();
-  while (!read.done) {
-    size += read.value.byteLength;
-    if (size > maxBytes) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(read.value);
-    read = await reader.read();
-  }
-  return Buffer.concat(chunks);
-}
 
 export const GET: RequestHandler = async ({ url }) => {
   const did = url.searchParams.get('did');
@@ -35,7 +15,7 @@ export const GET: RequestHandler = async ({ url }) => {
   // from our domain, and have us fetch from whatever PDS a DID names.
   if (!(await isIndexedMediaBlob(did, cid))) throw error(404, 'Not found');
 
-  const resp = await fetchBlob(did, cid);
+  const resp = await fetchBlobOrBadGateway(did, cid);
   if (!resp.ok) {
     throw error(resp.status, `PDS blob fetch failed: ${resp.status}`);
   }
