@@ -1,3 +1,4 @@
+import { jsonToLex } from '@atproto/lex';
 import { assureAdminAuth, parseTapEvent } from '@atproto/tap';
 import { json } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
@@ -7,6 +8,7 @@ import type { Main as Follow } from '$lib/lexicons/bio/cuanto/surveyProtocol/fol
 import type { Main as SurveyProtocol } from '$lib/lexicons/bio/cuanto/surveyProtocol.defs';
 import type { Main as SurveyTarget } from '$lib/lexicons/bio/cuanto/surveyTarget.defs';
 import type { Main as Identification } from '$lib/lexicons/bio/lexicons/temp/v0-1/identification.defs';
+import * as MediaRecord from '$lib/lexicons/bio/lexicons/temp/v0-1/media';
 import type { Main as Occurrence } from '$lib/lexicons/bio/lexicons/temp/v0-1/occurrence.defs';
 import * as RemarkRecord from '$lib/lexicons/bio/lexicons/temp/v0-1/remark';
 import type { Main as Remark } from '$lib/lexicons/bio/lexicons/temp/v0-1/remark.defs';
@@ -16,6 +18,7 @@ import {
   deleteIdentificationsByOccurrenceUris,
   insertIdentification,
 } from '$lib/server/db/identifications';
+import { deleteMediaByAtUri, insertMedia } from '$lib/server/db/media';
 import { createFollow, deleteFollow } from '$lib/server/db/protocol-follows';
 import { deleteRemarkByAtUri, insertRemark } from '$lib/server/db/remarks';
 import {
@@ -53,6 +56,7 @@ const OCCURRENCE_NSID = 'bio.lexicons.temp.v0-1.occurrence';
 const IDENTIFICATION_NSID = 'bio.lexicons.temp.v0-1.identification';
 const FOLLOW_NSID = 'bio.cuanto.surveyProtocol.follow';
 const REMARK_NSID = 'bio.lexicons.temp.v0-1.remark';
+const MEDIA_NSID = 'bio.lexicons.temp.v0-1.media';
 
 const log = logger.child({ component: 'tap-webhook' });
 
@@ -62,6 +66,21 @@ function isFkViolation(e: unknown): boolean {
 
 function isUniqueViolation(e: unknown): boolean {
   return (e as { code?: string }).code === '23505';
+}
+
+// Why a media record is invalid, or null if it isn't. The validator needs a
+// decoded blob ref, so the JSON form tap delivers goes through jsonToLex first.
+// That throws on some input (a `__proto__` key), which has to count as invalid
+// too: a 500 here would have tap redeliver the event, whoever published it.
+function mediaRecordError(record: unknown): unknown {
+  try {
+    const result = MediaRecord.$safeValidate(
+      jsonToLex(record as Parameters<typeof jsonToLex>[0]),
+    );
+    return result.success ? null : result.reason;
+  } catch (err) {
+    return err;
+  }
 }
 
 async function ensureUser(did: string): Promise<void> {
@@ -326,6 +345,12 @@ export const POST: RequestHandler = async ({ request }) => {
     return json({ ok: true });
   }
 
+  if (evt.collection === MEDIA_NSID && evt.action === 'delete') {
+    await deleteMediaByAtUri(atUri);
+    log.info({ atUri }, 'deleted media');
+    return json({ ok: true });
+  }
+
   if (!evt.record || evt.action === 'delete') {
     return json({ ok: true });
   }
@@ -541,6 +566,19 @@ export const POST: RequestHandler = async ({ request }) => {
     }
     await insertRemark(evt.did, evt.rkey, result.value as Remark, atUri);
     log.info({ atUri }, 'ingested remark');
+  }
+
+  if (evt.collection === MEDIA_NSID) {
+    // No FK and no backfill branch, for the same reasons as remarks above, and
+    // validated for the same reason: anyone can publish under this NSID. The
+    // raw record is what gets stored, keeping it JSON.
+    const invalid = mediaRecordError(evt.record);
+    if (invalid) {
+      log.warn({ atUri, err: invalid }, 'invalid media; skipping ingestion');
+      return json({ ok: true });
+    }
+    await insertMedia(evt.did, evt.rkey, evt.record, atUri, evt.cid ?? null);
+    log.info({ atUri }, 'ingested media');
   }
 
   return json({ ok: true });

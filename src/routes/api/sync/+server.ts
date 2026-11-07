@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { getIdentificationsForOccurrences } from '$lib/server/db/identifications';
+import { attachMedia } from '$lib/server/db/media';
 import { getFollowedProtocolsByDid } from '$lib/server/db/survey-protocols';
 import {
   attachRemarks,
@@ -33,12 +34,14 @@ export const GET: RequestHandler = async ({ locals }) => {
 
   return json({
     followedProtocols,
-    // The client caches these wholesale, so they have to carry the remark or the
-    // cached copy loses it (see attachRemarks).
-    surveys: await attachRemarks(
-      toSurveyResponse(
-        surveys,
-        groupOccurrencesBySurvey(occurrencesWithIdents),
+    // The client caches these wholesale, so they have to carry the remark and
+    // photos or the cached copy loses them (see attachRemarks).
+    surveys: await attachMedia(
+      await attachRemarks(
+        toSurveyResponse(
+          surveys,
+          groupOccurrencesBySurvey(occurrencesWithIdents),
+        ),
       ),
     ),
   });

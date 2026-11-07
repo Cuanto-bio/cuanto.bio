@@ -29,6 +29,7 @@ import type {
   VerbatimScope,
 } from '$lib/offline/db';
 import { type LoadedTrack, loadSurveyTrack } from '$lib/offline/track';
+import { parseQuantity } from '$lib/targetOccurrences';
 import { createTargetFilter } from '$lib/targets.svelte';
 import Button from './Button.svelte';
 import Handle from './handle.svelte';
@@ -92,9 +93,18 @@ const orphanedOccs = $derived(
   ),
 );
 
+// A target can have several occurrences, so this counts targets, not rows.
 const targetOccCount = $derived(
-  survey.occurrences.length - incidentalOccs.length - orphanedOccs.length,
+  new Set(
+    survey.occurrences
+      .map((o) => o.protocolTargetUri)
+      .filter((uri) => uri && targetUris.has(uri)),
+  ).size,
 );
+
+function quantityOf(occurrence: Occurrence) {
+  return parseQuantity(String(occurrence.record.organismQuantity ?? '0'));
+}
 
 const targetFilter = createTargetFilter(
   () => protocol.targets,
@@ -127,10 +137,10 @@ const externalLinkProps =
   A remark is its own record with its own license, so it is credited rather
   than presented as if it were another field of the survey or occurrence.
 -->
-{#snippet remarkCredit(license: string)}
+{#snippet remarkCredit(license: string, work = 'Text')}
   {@const href = licenseHref(license)}
   <div class="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
-    <span>Text &copy; @{survey.handle}</span>
+    <span>{work} &copy; @{survey.handle}</span>
     {#if href}
       <Badge variant="secondary" {href} rel="license noopener" target="_blank">
         {licenseLabel(license)}
@@ -144,16 +154,114 @@ const externalLinkProps =
   </div>
 {/snippet}
 
+<!-- One line per occurrence of a target that has more than one, or has photos. -->
+{#snippet occurrenceBreakdown(occurrence: Occurrence)}
+  <div
+    class="flex items-center justify-between gap-2 border-l-2 ps-3"
+    data-testid="target-occurrence"
+  >
+    <div class="flex flex-col gap-1">
+      {#if occurrence.media?.length}
+        <div class="flex flex-wrap gap-1">
+          {#each occurrence.media as media (media.atUri)}
+            <a href={media.url} {...externalLinkProps}>
+              <img
+                src={media.url}
+                alt={media.alt ?? 'Photo of documented individuals'}
+                width={media.aspectRatio?.width}
+                height={media.aspectRatio?.height}
+                loading="lazy"
+                class="size-20 rounded object-cover"
+              />
+            </a>
+          {/each}
+        </div>
+        {#if occurrence.media[0].license}
+          {@render remarkCredit(occurrence.media[0].license, 'Photo')}
+        {/if}
+      {:else}
+        <span class="text-muted-foreground text-sm">No media</span>
+      {/if}
+    </div>
+    <div class="flex items-center gap-4">
+      <span class="font-mono text-sm" data-testid="occurrence-count">
+        {occurrence.record.organismQuantity ?? 0}
+      </span>
+      {@render occurrenceMenu(occurrence)}
+    </div>
+  </div>
+{/snippet}
+
+{#snippet occurrenceMenu(occurrence: Occurrence)}
+  {@const { did, rkey } = parseAtUri(occurrence.atUri)}
+  <DropdownMenu.Root>
+    <DropdownMenu.Trigger>
+      {#snippet child({ props })}
+        <button
+          class="text-muted-foreground hover:text-foreground p-1"
+          aria-label="View occurrence"
+          {...props}
+        >
+          <EllipsisVertical class="size-4" />
+        </button>
+      {/snippet}
+    </DropdownMenu.Trigger>
+    <DropdownMenu.Content align="end">
+      <DropdownMenu.Label>View occurrence</DropdownMenu.Label>
+      <DropdownMenu.Item>
+        {#snippet child({ props })}
+          <a
+            href="https://observ.ing/observation/{did}/{rkey}"
+            {...externalLinkProps}
+            {...props}
+          >
+            <ExternalLink class="size-4" />
+            observ.ing
+          </a>
+        {/snippet}
+      </DropdownMenu.Item>
+      <DropdownMenu.Item>
+        {#snippet child({ props })}
+          <a
+            href="https://pds.ls/{occurrence.atUri}"
+            {...externalLinkProps}
+            {...props}
+          >
+            <ExternalLink class="size-4" />
+            pds.ls
+          </a>
+        {/snippet}
+      </DropdownMenu.Item>
+      {#if occurrence.record.taxonID}
+        {@const taxonID = occurrence.record.taxonID}
+        {@const taxonLabel = taxonID.includes('inaturalist.org') ? 'iNaturalist' : taxonID}
+        <DropdownMenu.Separator />
+        <DropdownMenu.Label>View taxon</DropdownMenu.Label>
+        <DropdownMenu.Item>
+          {#snippet child({ props })}
+            <a href={taxonID} {...externalLinkProps} {...props}>
+              <ExternalLink class="size-4" />
+              {taxonLabel}
+            </a>
+          {/snippet}
+        </DropdownMenu.Item>
+      {/if}
+    </DropdownMenu.Content>
+  </DropdownMenu.Root>
+{/snippet}
+
 {#snippet surveyTargetRow(opts: {
   verbatimTargetScope?: string,
   taxon?: TaxonProp,
-  occurrence?: Occurrence
+  occurrences: Occurrence[]
 })}
+  {@const occurrences = opts.occurrences}
+  {@const single = occurrences.length === 1 && !occurrences[0].media?.length}
+  {@const remarked = occurrences.filter((o) => o.remark)}
   <li
     class="
       flex
-      items-center
-      justify-between
+      flex-col
       border
       px-4
       py-3
@@ -164,86 +272,49 @@ const externalLinkProps =
       gap-2
     "
   >
-    <div class="flex flex-col gap-1">
-      <span class="text-sm">
-        {#if opts.taxon}
-          <Taxon taxon={opts.taxon} />
-        {:else if opts.verbatimTargetScope}
-          {opts.verbatimTargetScope ?? 'Unknown'}
-        {/if}
-      </span>
-      {#if opts.occurrence?.remark}
-        <div class="text-muted-foreground space-y-1 text-sm">
-          <UserText text={opts.occurrence.remark.body} />
-          {#if opts.occurrence.remark.license}
-            {@render remarkCredit(opts.occurrence.remark.license)}
+    <div class="flex items-center justify-between gap-2">
+      <div class="flex flex-col gap-1">
+        <span class="text-sm">
+          {#if opts.taxon}
+            <Taxon taxon={opts.taxon} />
+          {:else if opts.verbatimTargetScope}
+            {opts.verbatimTargetScope ?? 'Unknown'}
           {/if}
-        </div>
-      {/if}
+        </span>
+        {#each remarked as occurrence (occurrence.atUri)}
+          {#if occurrence.remark}
+            <div class="text-muted-foreground space-y-1 text-sm">
+              <UserText text={occurrence.remark.body} />
+              {#if occurrence.remark.license}
+                {@render remarkCredit(occurrence.remark.license)}
+              {/if}
+            </div>
+          {/if}
+        {/each}
+      </div>
+      <div class="flex items-center gap-4">
+        <!-- A lone occurrence shows as recorded: another client's count need not
+             be a number, and only a split target has anything to add up. -->
+        <span class="font-mono text-sm font-semibold" data-testid="target-count">
+          {occurrences.length === 1
+            ? (occurrences[0].record.organismQuantity ?? 0)
+            : occurrences.reduce((sum, o) => sum + quantityOf(o), 0)}
+        </span>
+        {#if single}
+          {@render occurrenceMenu(occurrences[0])}
+        {:else}
+          <!-- Holds the menu's place so the total lines up with the counts below. -->
+          <span class="w-6" aria-hidden="true"></span>
+        {/if}
+      </div>
     </div>
-    <div class="flex items-center gap-4">
-      <span class="font-mono text-sm font-semibold">
-        {opts.occurrence?.record.organismQuantity ?? 0}
-      </span>
-      {#if opts.occurrence}
-        {@const occurrence = opts.occurrence}
-        {@const { did, rkey } = parseAtUri(occurrence.atUri)}
-        <DropdownMenu.Root>
-          <DropdownMenu.Trigger>
-            {#snippet child({ props })}
-              <button
-                class="text-muted-foreground hover:text-foreground p-1"
-                aria-label="View occurrence"
-                {...props}
-              >
-                <EllipsisVertical class="size-4" />
-              </button>
-            {/snippet}
-          </DropdownMenu.Trigger>
-          <DropdownMenu.Content align="end">
-            <DropdownMenu.Label>View occurrence</DropdownMenu.Label>
-            <DropdownMenu.Item>
-              {#snippet child({ props })}
-                <a
-                  href="https://observ.ing/observation/{did}/{rkey}"
-                  {...externalLinkProps}
-                  {...props}
-                >
-                  <ExternalLink class="size-4" />
-                  observ.ing
-                </a>
-              {/snippet}
-            </DropdownMenu.Item>
-            <DropdownMenu.Item>
-              {#snippet child({ props })}
-                <a
-                  href="https://pds.ls/{occurrence.atUri}"
-                  {...externalLinkProps}
-                  {...props}
-                >
-                  <ExternalLink class="size-4" />
-                  pds.ls
-                </a>
-              {/snippet}
-            </DropdownMenu.Item>
-            {#if occurrence.record.taxonID}
-              {@const taxonID = occurrence.record.taxonID}
-              {@const taxonLabel = taxonID.includes('inaturalist.org') ? 'iNaturalist' : taxonID}
-              <DropdownMenu.Separator />
-              <DropdownMenu.Label>View taxon</DropdownMenu.Label>
-              <DropdownMenu.Item>
-                {#snippet child({ props })}
-                  <a href={taxonID} {...externalLinkProps} {...props}>
-                    <ExternalLink class="size-4" />
-                    {taxonLabel}
-                  </a>
-                {/snippet}
-              </DropdownMenu.Item>
-            {/if}
-          </DropdownMenu.Content>
-        </DropdownMenu.Root>
-      {/if}
-    </div>
+    {#if occurrences.length > 0 && !single}
+      <div class="flex flex-col gap-3 ps-2">
+        {#each occurrences as occurrence (occurrence.atUri)}
+          {@render occurrenceBreakdown(occurrence)}
+        {/each}
+      </div>
+    {/if}
   </li>
 {/snippet}
 
@@ -474,11 +545,11 @@ const externalLinkProps =
         {#each group.targets as target (target.atUri)}
           {@const taxonScope = target.record.scope.find(s => s.$type.endsWith('#taxonScope')) as TaxonScope}
           {@const verbatimScope = target.record.scope.find(s => s.$type.endsWith('#verbatimScope')) as VerbatimScope}
-          {@const occurrence = survey.occurrences.find(o => o.protocolTargetUri === target.atUri)}
+          {@const occurrences = survey.occurrences.filter(o => o.protocolTargetUri === target.atUri)}
           {#if taxonScope}
-            {@render surveyTargetRow({ occurrence, taxon: taxonScope })}
+            {@render surveyTargetRow({ occurrences, taxon: taxonScope })}
           {:else if verbatimScope}
-            {@render surveyTargetRow({ occurrence, verbatimTargetScope: verbatimScope.verbatimTargetScope })}
+            {@render surveyTargetRow({ occurrences, verbatimTargetScope: verbatimScope.verbatimTargetScope })}
           {/if}
         {/each}
       </ul>
@@ -489,7 +560,7 @@ const externalLinkProps =
     <h2 class="mb-3 mt-6 text-lg font-semibold">Incidentals ({incidentalOccs.length})</h2>
     <ul class="flex flex-col gap-0">
       {#each incidentalOccs as occurrence (occurrence.atUri)}
-        {@render surveyTargetRow({ occurrence, taxon: occurrence.identification })}
+        {@render surveyTargetRow({ occurrences: [occurrence], taxon: occurrence.identification })}
       {/each}
     </ul>
   {/if}

@@ -70,11 +70,17 @@ vi.mock('$lib/server/db/remarks', () => ({
   deleteRemarkByAtUri: vi.fn(),
 }));
 
+vi.mock('$lib/server/db/media', () => ({
+  insertMedia: vi.fn(),
+  deleteMediaByAtUri: vi.fn(),
+}));
+
 import {
   deleteIdentificationByAtUri,
   deleteIdentificationsByOccurrenceUris,
   insertIdentification,
 } from '$lib/server/db/identifications';
+import { deleteMediaByAtUri, insertMedia } from '$lib/server/db/media';
 import { createFollow, deleteFollow } from '$lib/server/db/protocol-follows';
 import { deleteRemarkByAtUri, insertRemark } from '$lib/server/db/remarks';
 import {
@@ -1354,6 +1360,94 @@ describe('POST /api/tap/webhook — remarks', () => {
       '3svy',
       expect.objectContaining({ dwcTerm: 'occurrenceRemarks' }),
       remarkAtUri,
+    );
+  });
+});
+
+const MEDIA_NSID = 'bio.lexicons.temp.v0-1.media';
+// Blob refs must use the raw codec, unlike TEST_CID.
+const BLOB_CID = 'bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy';
+
+function mediaEvent(
+  action: 'create' | 'delete',
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    id: 21,
+    type: 'record',
+    record: {
+      did: 'did:plc:abc123',
+      rev: 'abc',
+      collection: MEDIA_NSID,
+      rkey: '3med',
+      action,
+      ...(action === 'delete'
+        ? {}
+        : {
+            record: {
+              $type: MEDIA_NSID,
+              image: {
+                $type: 'blob',
+                ref: { $link: BLOB_CID },
+                mimeType: 'image/jpeg',
+                size: 1000,
+              },
+              ...overrides,
+            },
+          }),
+      cid: TEST_CID,
+      live: true,
+    },
+  };
+}
+
+describe('POST /api/tap/webhook — media', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  test('ingests a media record, keeping its blob ref as JSON', async () => {
+    const resp = await POST({
+      request: makeRequest(mediaEvent('create'), VALID_AUTH),
+    } as Parameters<typeof POST>[0]);
+    expect(resp.status).toBe(200);
+    expect(insertMedia).toHaveBeenCalledWith(
+      'did:plc:abc123',
+      '3med',
+      expect.objectContaining({
+        image: expect.objectContaining({ ref: { $link: BLOB_CID } }),
+      }),
+      `at://did:plc:abc123/${MEDIA_NSID}/3med`,
+      TEST_CID,
+    );
+  });
+
+  test('skips an invalid media record rather than stalling tap', async () => {
+    const resp = await POST({
+      request: makeRequest(mediaEvent('create', { image: 'nope' }), VALID_AUTH),
+    } as Parameters<typeof POST>[0]);
+    expect(resp.status).toBe(200);
+    expect(insertMedia).not.toHaveBeenCalled();
+  });
+
+  test('skips a record the lex decoder throws on rather than stalling tap', async () => {
+    const resp = await POST({
+      request: makeRequest(
+        mediaEvent('create', JSON.parse('{"__proto__": {"polluted": true}}')),
+        VALID_AUTH,
+      ),
+    } as Parameters<typeof POST>[0]);
+    expect(resp.status).toBe(200);
+    expect(insertMedia).not.toHaveBeenCalled();
+  });
+
+  test('deletes a media record', async () => {
+    const resp = await POST({
+      request: makeRequest(mediaEvent('delete'), VALID_AUTH),
+    } as Parameters<typeof POST>[0]);
+    expect(resp.status).toBe(200);
+    expect(deleteMediaByAtUri).toHaveBeenCalledWith(
+      `at://did:plc:abc123/${MEDIA_NSID}/3med`,
     );
   });
 });

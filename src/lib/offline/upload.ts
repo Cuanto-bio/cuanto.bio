@@ -1,7 +1,10 @@
 import { generateGpx } from '$lib/gpx';
+import logger from '$lib/logger';
+import type { BlobRefInput, MediaInput } from '$lib/media';
 import { hasUnresolvedIncidentals } from '$lib/surveys';
-import type { PendingSurvey } from './db';
-import { deletePendingSurvey, getPendingSurveys } from './db';
+import type { DocumentPhoto } from '$lib/targetOccurrences';
+import type { PendingPhoto, PendingSurvey } from './db';
+import { deletePendingSurvey, getPendingPhoto, getPendingSurveys } from './db';
 
 export class PdsSessionExpiredError extends Error {
   constructor() {
@@ -82,6 +85,51 @@ export async function uploadGpxBlob(gpxText: string): Promise<GpxBlobRef> {
   return body.blob;
 }
 
+async function uploadImageBlob(photo: PendingPhoto): Promise<BlobRefInput> {
+  const resp = await fetch('/api/blobs/image', {
+    method: 'POST',
+    headers: { 'Content-Type': photo.mimeType },
+    body: photo.bytes,
+  });
+  if (!resp.ok) {
+    await throwUploadError(resp, 'Photo upload failed');
+  }
+  const body = (await resp.json()) as { blob: BlobRefInput };
+  return body.blob;
+}
+
+/**
+ * Uploads an occurrence's new photos and returns its media inputs, in order.
+ * Published photos pass through as refs. Must finish before the occurrence is
+ * sent, since the server writes the media records from these blob refs.
+ *
+ * A photo whose bytes are gone (storage evicted, say) is skipped: it can never
+ * upload, and refusing would strand the survey's counts in the queue forever.
+ */
+export async function uploadOccurrencePhotos(
+  photos: DocumentPhoto[],
+): Promise<MediaInput[]> {
+  const media: MediaInput[] = [];
+  for (const photo of photos) {
+    if (photo.ref) {
+      media.push(photo.ref);
+      continue;
+    }
+    const pending = await getPendingPhoto(photo.localId);
+    if (!pending) {
+      logger.warn({ localId: photo.localId }, 'Photo bytes missing; skipping');
+      continue;
+    }
+    media.push({
+      localId: photo.localId,
+      image: await uploadImageBlob(pending),
+      ...(photo.alt ? { alt: photo.alt } : {}),
+      ...(photo.aspectRatio ? { aspectRatio: photo.aspectRatio } : {}),
+    });
+  }
+  return media;
+}
+
 export async function uploadPendingSurvey(
   survey: PendingSurvey,
 ): Promise<{ surveyUri: string; handle: string }> {
@@ -105,8 +153,20 @@ export async function uploadPendingSurvey(
     track = { gpx: blob, source: trackSource ?? 'device' };
   }
 
+  // One at a time, like everything here: a survey can hold many photos, and a
+  // phone on field signal should not be uploading them all at once.
+  const occurrences = [];
+  for (const { photos, ...occurrence } of rest.occurrences) {
+    occurrences.push(
+      photos?.length
+        ? { ...occurrence, media: await uploadOccurrencePhotos(photos) }
+        : occurrence,
+    );
+  }
+
   const payload = {
     ...rest,
+    occurrences,
     latitude: publishPoint ? rest.latitude : null,
     longitude: publishPoint ? rest.longitude : null,
     gpsBbox: publishBbox ? rest.gpsBbox : undefined,

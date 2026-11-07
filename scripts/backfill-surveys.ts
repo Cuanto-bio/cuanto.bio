@@ -12,7 +12,7 @@
 //   pnpm railway:backfill-surveys did:plc:abc123
 //
 // Records are written in FK order: surveys and surveyTargets, then occurrences,
-// then identifications, then remarks (which have no FK of their own).
+// then identifications, then remarks and media (which have no FK of their own).
 // surveys.protocol_uri references survey_protocols, so a survey whose protocol
 // is not indexed locally is skipped and counted; run
 // `pnpm reindex-protocol <protocol-uri>` for those and re-run.
@@ -31,6 +31,7 @@ const SURVEY_TARGET_NSID = 'bio.cuanto.surveyTarget';
 const OCCURRENCE_NSID = 'bio.lexicons.temp.v0-1.occurrence';
 const IDENTIFICATION_NSID = 'bio.lexicons.temp.v0-1.identification';
 const REMARK_NSID = 'bio.lexicons.temp.v0-1.remark';
+const MEDIA_NSID = 'bio.lexicons.temp.v0-1.media';
 
 interface AtRecord {
   uri: string;
@@ -121,6 +122,7 @@ type Counts = {
   occurrences: number;
   identifications: number;
   remarks: number;
+  media: number;
   skippedNoProtocol: number;
   skippedNoSurvey: number;
   skippedNoOccurrence: number;
@@ -166,6 +168,7 @@ async function backfillDid(sql: Sql, did: string): Promise<Counts> {
     occurrences: 0,
     identifications: 0,
     remarks: 0,
+    media: 0,
     skippedNoProtocol: 0,
     skippedNoSurvey: 0,
     skippedNoOccurrence: 0,
@@ -174,13 +177,14 @@ async function backfillDid(sql: Sql, did: string): Promise<Counts> {
   const atProtoData = await idResolver.did.resolveAtprotoData(did);
   const pdsUrl = atProtoData.pds;
 
-  const [surveys, surveyTargets, occurrences, identifications, remarks] =
+  const [surveys, surveyTargets, occurrences, identifications, remarks, media] =
     await Promise.all([
       listAtRecords(did, SURVEY_NSID, pdsUrl),
       listAtRecords(did, SURVEY_TARGET_NSID, pdsUrl),
       listAtRecords(did, OCCURRENCE_NSID, pdsUrl),
       listAtRecords(did, IDENTIFICATION_NSID, pdsUrl),
       listAtRecords(did, REMARK_NSID, pdsUrl),
+      listAtRecords(did, MEDIA_NSID, pdsUrl),
     ]);
 
   // Which protocols this index already knows about; surveys referencing
@@ -460,6 +464,40 @@ async function backfillDid(sql: Sql, did: string): Promise<Counts> {
     counts.remarks += remarkRows.length;
   }
 
+  // An occurrence's refs carry no blob CID, alt text or license, so without
+  // these rows its photos have nothing to hydrate from.
+  const mediaRows = dedupeByUri(
+    media.flatMap((rec) => {
+      if (!rec.value.image) return [];
+      return [
+        {
+          at_uri: rec.uri,
+          rkey: parseAtUri(rec.uri).rkey,
+          cid: rec.cid,
+          record: JSON.stringify(rec.value),
+        },
+      ];
+    }),
+  );
+
+  if (mediaRows.length > 0) {
+    await sql`
+      INSERT INTO media (at_uri, did, rkey, cid, record, indexed_at)
+      SELECT u.at_uri, ${did}, u.rkey, u.cid, u.record::jsonb, now()
+      FROM UNNEST(
+        ${mediaRows.map((r) => r.at_uri)}::text[],
+        ${mediaRows.map((r) => r.rkey)}::text[],
+        ${mediaRows.map((r) => r.cid)}::text[],
+        ${mediaRows.map((r) => r.record)}::text[]
+      ) AS u(at_uri, rkey, cid, record)
+      ON CONFLICT (at_uri) DO UPDATE SET
+        cid = EXCLUDED.cid,
+        record = EXCLUDED.record,
+        indexed_at = now()
+    `;
+    counts.media += mediaRows.length;
+  }
+
   return counts;
 }
 
@@ -492,6 +530,7 @@ async function main() {
       occurrences: 0,
       identifications: 0,
       remarks: 0,
+      media: 0,
       skippedNoProtocol: 0,
       skippedNoSurvey: 0,
       skippedNoOccurrence: 0,
@@ -506,7 +545,7 @@ async function main() {
         console.log(
           `  ${did}: ${counts.surveys} survey(s), ${counts.surveyTargets} target(s), ` +
             `${counts.occurrences} occurrence(s), ${counts.identifications} identification(s), ` +
-            `${counts.remarks} remark(s)`,
+            `${counts.remarks} remark(s), ${counts.media} photo(s)`,
         );
       } catch (err) {
         // One unreachable PDS should not abandon the remaining repos.
@@ -517,7 +556,7 @@ async function main() {
     console.log(
       `\nIndexed ${totals.surveys} survey(s), ${totals.surveyTargets} surveyTarget(s), ` +
         `${totals.occurrences} occurrence(s), ${totals.identifications} identification(s), ` +
-        `${totals.remarks} remark(s).`,
+        `${totals.remarks} remark(s), ${totals.media} photo(s).`,
     );
     if (totals.skippedNoProtocol > 0) {
       console.log(

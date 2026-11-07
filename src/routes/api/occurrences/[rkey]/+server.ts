@@ -2,6 +2,7 @@ import type { l } from '@atproto/lex';
 import { json } from '@sveltejs/kit';
 import * as Identification from '$lib/lexicons/bio/lexicons/temp/v0-1/identification';
 import logger from '$lib/logger';
+import { ownMediaUris } from '$lib/media';
 import { insertIdentification } from '$lib/server/db/identifications';
 import {
   deleteOccurrenceByUri,
@@ -16,6 +17,7 @@ import {
   putRecord,
 } from '$lib/server/pds';
 import { pdsAuthErrorResponse } from '$lib/server/pds-error-response';
+import { deleteMedia } from '$lib/server/survey-records';
 import { surveyTargetUriFor } from '$lib/surveyTargets';
 import type { RequestHandler } from './$types';
 
@@ -174,6 +176,16 @@ export const DELETE: RequestHandler = async ({ locals, params }) => {
     if (authResp) return authResp;
     log.error({ err }, 'Failed to delete occurrence');
     return json({ error: 'Failed to delete occurrence' }, { status: 502 });
+  }
+  // Its photos go with it, and only after it, so a failed delete never leaves it
+  // naming records that are gone.
+  for (const mediaUri of ownMediaUris(did, occurrence.record.media)) {
+    try {
+      await deleteMedia(mediaUri);
+    } catch (err) {
+      // Past the point of stopping: the occurrence is already gone.
+      log.error({ err, mediaUri }, 'Failed to delete occurrence media');
+    }
   }
   return json({ ok: true });
 };

@@ -4,8 +4,11 @@ import { toast } from 'svelte-sonner';
 import { afterNavigate } from '$app/navigation';
 import { page } from '$app/state';
 import * as Alert from '$lib/components/alert';
+import logger from '$lib/logger';
 import type { PendingSurvey } from '$lib/offline/db';
-import { getPendingSurveys } from '$lib/offline/db';
+import { getPendingSurveys, sweepStalePendingPhotos } from '$lib/offline/db';
+
+const log = logger.child({ component: 'app-layout' });
 
 let { children } = $props();
 
@@ -16,7 +19,13 @@ async function refresh() {
   inProgressSurveys = all.filter((s) => !s.complete);
 }
 
-onMount(refresh);
+onMount(() => {
+  void refresh();
+  // Photo bytes an unsaved edit or a vanished draft left behind.
+  sweepStalePendingPhotos().catch((err) =>
+    log.warn({ err }, 'Could not sweep stale pending photos'),
+  );
+});
 afterNavigate(refresh);
 
 const showBanner = $derived(

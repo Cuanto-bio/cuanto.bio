@@ -29,6 +29,12 @@ added to the protocol after a survey was completed are not reported as
 not-detected for that survey, nor are targets retired (their source
 protocolTarget removed by the author) before the survey took place.
 
+A survey target can have more than one row in `occurrence.csv`, for instance
+when a surveyor photographed some of the individuals they counted. Those rows
+never overlap, so add up their `organismQuantity` values to get the target's
+total. `isLeastSpecificTargetCategoryQuantityInclusive` in `survey.csv` says so:
+it is always `false`.
+
 `eventRemarks` and `occurrenceRemarks` hold the remarks the surveyor wrote
 about a survey or an occurrence. The app lets remarks use a small markdown
 subset (`**bold**`, `*italic*`, `_italic_`); those markers are removed here,

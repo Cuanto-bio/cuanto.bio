@@ -950,3 +950,141 @@ test('POST /api/surveys looks the default remark license up once per survey', as
   expect(remarkCalls).toHaveLength(4);
   expect(getDefaultRemarkLicense).toHaveBeenCalledTimes(1);
 });
+
+describe('POST /api/surveys — multiple occurrences per target', () => {
+  const TARGET = `at://${DID}/bio.cuanto.protocolTarget/t1`;
+  const image = {
+    $type: 'blob',
+    ref: { $link: FAKE_CID },
+    mimeType: 'image/jpeg',
+    size: 1000,
+  };
+  const carved = {
+    surveyTargetUri: TARGET,
+    localId: 'carved-1',
+    organismQuantity: '1',
+    media: [
+      {
+        localId: 'photo-1',
+        image,
+        alt: 'A bee',
+        aspectRatio: { width: 4, height: 3 },
+      },
+    ],
+  };
+  const remainder = { surveyTargetUri: TARGET, organismQuantity: '9' };
+
+  async function post(occurrences: unknown[]) {
+    return callPost({
+      request: makeRequest({ ...baseSurveyBody, occurrences }),
+      locals: { did: DID },
+    } as unknown as Parameters<typeof POST>[0]);
+  }
+
+  function occurrenceWrites() {
+    return vi
+      .mocked(putRecord)
+      .mock.calls.filter(([, collection]) =>
+        collection.endsWith('.occurrence'),
+      );
+  }
+
+  test('gives each occurrence of a target its own rkey', async () => {
+    const resp = await post([remainder, carved]);
+    expect(resp.status).toBe(200);
+    const rkeys = occurrenceWrites().map(([, , rkey]) => rkey);
+    expect(new Set(rkeys).size).toBe(2);
+  });
+
+  test('keeps the remainder rkey stable, whatever else the target has', async () => {
+    await post([remainder]);
+    const alone = occurrenceWrites()[0][2];
+    vi.mocked(putRecord).mockClear();
+    await post([carved, remainder]);
+    expect(occurrenceWrites().map(([, , rkey]) => rkey)).toContain(alone);
+  });
+
+  test('writes the media record before the occurrence naming it', async () => {
+    await post([carved]);
+    const collections = vi.mocked(putRecord).mock.calls.map(([, c]) => c);
+    const mediaAt = collections.indexOf('bio.lexicons.temp.v0-1.media');
+    const occAt = collections.indexOf('bio.lexicons.temp.v0-1.occurrence');
+    expect(mediaAt).toBeGreaterThan(-1);
+    expect(mediaAt).toBeLessThan(occAt);
+  });
+
+  test('the media record carries the fixed license, alt and aspect ratio', async () => {
+    await post([carved]);
+    const [, , , record] = vi
+      .mocked(putRecord)
+      .mock.calls.find(([, c]) => c.endsWith('.media')) as unknown as [
+      string,
+      string,
+      string,
+      Record<string, unknown>,
+    ];
+    expect(record).toMatchObject({
+      image,
+      alt: 'A bee',
+      aspectRatio: { width: 4, height: 3 },
+      license: 'https://creativecommons.org/licenses/by/4.0/',
+    });
+  });
+
+  test('the occurrence holds a strong ref to its media record', async () => {
+    await post([carved]);
+    const [, , , record] = occurrenceWrites()[0] as unknown as [
+      string,
+      string,
+      string,
+      { media: { uri: string; cid: string }[] },
+    ];
+    expect(record.media).toHaveLength(1);
+    expect(record.media[0].uri).toContain('bio.lexicons.temp.v0-1.media');
+    expect(record.media[0].cid).toBe(FAKE_CID);
+  });
+
+  test('a retried POST reuses the media rkey', async () => {
+    await post([carved]);
+    const mediaRkey = () =>
+      vi
+        .mocked(putRecord)
+        .mock.calls.find(([, c]) => c.endsWith('.media'))?.[2];
+    const first = mediaRkey();
+    vi.mocked(putRecord).mockClear();
+    await post([carved]);
+    expect(mediaRkey()).toBe(first);
+  });
+
+  test('a failed media write fails the upload instead of dropping the photo', async () => {
+    vi.mocked(putRecord).mockImplementation(async (did, collection, rkey) => {
+      if (collection.endsWith('.media')) throw new Error('PDS down');
+      return { uri: `at://${did}/${collection}/${rkey}`, cid: FAKE_CID };
+    });
+    await expect(post([carved])).rejects.toThrow('PDS down');
+    expect(occurrenceWrites()).toHaveLength(0);
+  });
+
+  test('rejects more than ten photos on an occurrence', async () => {
+    const media = Array.from({ length: 11 }, (_, i) => ({
+      ...carved.media[0],
+      localId: `photo-${i}`,
+    }));
+    const resp = await post([{ ...carved, media }]);
+    expect(resp.status).toBe(422);
+  });
+
+  test('rejects media that is not an image blob of an accepted type', async () => {
+    const media = [
+      { localId: 'p', image: { ...image, mimeType: 'image/svg+xml' } },
+    ];
+    const resp = await post([{ ...carved, media }]);
+    expect(resp.status).toBe(422);
+  });
+
+  test('rejects a media occurrence with no localId for its rkey', async () => {
+    const { localId: _omitted, ...withoutId } = carved;
+    const resp = await post([withoutId]);
+    expect(resp.status).toBe(422);
+  });
+});

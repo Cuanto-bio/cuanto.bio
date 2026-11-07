@@ -19,14 +19,17 @@ import {
   getCachedSurveys,
   getDiagnostics,
   getIdbUser,
+  getPendingPhoto,
   getPendingSurveyById,
   getPendingSurveys,
   MAX_DIAGNOSTICS,
   recordDiagnostic,
   removeCachedFollowedProtocol,
   saveIdbUser,
+  savePendingPhoto,
   savePendingSurvey,
   setCachedFollowedProtocols,
+  sweepStalePendingPhotos,
   updatePendingSurvey,
 } from './db';
 import { clearDraftWal, readDraftWal, writeDraftWal } from './draftWal';
@@ -453,6 +456,56 @@ describe('pending-surveys store', () => {
 });
 
 // ── draft write-ahead log flush ───────────────────────────────────────────────
+
+describe('sweepStalePendingPhotos', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = Date.parse('2026-11-07T12:00:00Z');
+  const photo = (localId: string, surveyRkey: string, createdAt?: number) =>
+    savePendingPhoto({
+      localId,
+      surveyRkey,
+      bytes: new ArrayBuffer(1),
+      mimeType: 'image/png',
+      ...(createdAt === undefined ? {} : { createdAt }),
+    });
+  const kept = async (localId: string) => !!(await getPendingPhoto(localId));
+
+  test('removes an old edit photo and keeps a recent one', async () => {
+    await photo('edit-old', 'edit:sweep0001', now - 2 * DAY);
+    await photo('edit-new', 'edit:sweep0001', now - 60_000);
+    await sweepStalePendingPhotos(now);
+    expect(await kept('edit-old')).toBe(false);
+    expect(await kept('edit-new')).toBe(true);
+    await sweepStalePendingPhotos(now + 2 * DAY);
+  });
+
+  test('removes an old photo whose draft is gone', async () => {
+    await photo('orphan-old', 'sweep0002', now - 2 * DAY);
+    await photo('orphan-new', 'sweep0002', now - 60_000);
+    await sweepStalePendingPhotos(now);
+    expect(await kept('orphan-old')).toBe(false);
+    // A photo can be stored a moment before its draft's first save.
+    expect(await kept('orphan-new')).toBe(true);
+    await sweepStalePendingPhotos(now + 2 * DAY);
+  });
+
+  test("keeps a draft's photos however old", async () => {
+    const id = await savePendingSurvey({
+      ...pendingSurvey1,
+      surveyRkey: 'sweep0003',
+    });
+    await photo('draft-old', 'sweep0003', now - 30 * DAY);
+    await sweepStalePendingPhotos(now);
+    expect(await kept('draft-old')).toBe(true);
+    await deletePendingSurvey(id);
+  });
+
+  test('treats a photo stored without a timestamp as old', async () => {
+    await photo('untimed', 'edit:sweep0004');
+    await sweepStalePendingPhotos(now);
+    expect(await kept('untimed')).toBe(false);
+  });
+});
 
 describe('flushDraftWal', () => {
   beforeEach(() => {

@@ -2,6 +2,7 @@
 import type { Snippet } from 'svelte';
 import * as Card from '$lib/components/ui/card';
 import type { PendingSurvey, Survey } from '$lib/offline/db';
+import { countFound } from '$lib/targetOccurrences';
 import Handle from './handle.svelte';
 
 type Props = {
@@ -71,7 +72,12 @@ function formatDuration(value: number | null, unit: string | null): string {
           <div>{formatDuration(eventDurationValue, eventDurationUnit)}</div>
         {/if}
         <div>
-          {survey.occurrences.length}
+          {countFound(
+            survey.occurrences.map((o) => ({
+              protocolTargetUri:
+                'surveyTargetUri' in o ? o.surveyTargetUri : o.protocolTargetUri,
+            })),
+          )}
           found
         </div>
       </div>

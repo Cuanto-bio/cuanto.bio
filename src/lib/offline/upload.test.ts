@@ -1,8 +1,13 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
+  deletePendingPhoto,
+  deletePendingPhotos,
   deletePendingSurvey,
+  deletePendingSurveyByRkey,
+  getPendingPhoto,
   getPendingSurveys,
+  savePendingPhoto,
   savePendingSurvey,
 } from './db';
 import {
@@ -389,5 +394,153 @@ describe('uploadAllPending', () => {
     });
     await uploadAllPending();
     expect(fetch).toHaveBeenCalledOnce();
+  });
+});
+
+describe('uploadPendingSurvey — photos', () => {
+  const blob = {
+    $type: 'blob',
+    ref: { $link: 'bafkblob' },
+    mimeType: 'image/jpeg',
+    size: 3,
+  };
+  const photo = {
+    localId: 'photo-1',
+    mimeType: 'image/jpeg',
+    alt: 'A bee',
+    aspectRatio: { width: 4, height: 3 },
+  };
+  const survey = {
+    ...baseSurveyRaw,
+    surveyRkey: 'ccccccccccccc',
+    occurrences: [
+      { surveyTargetUri: 'at://t', organismQuantity: '9' },
+      {
+        surveyTargetUri: 'at://t',
+        localId: 'occ-1',
+        organismQuantity: '1',
+        photos: [photo],
+      },
+    ],
+  };
+  let calls: { url: string; body: unknown; contentType: string | null }[];
+
+  function mockFetch(imageStatus = 200) {
+    calls = [];
+    global.fetch = vi.fn((url: string, init: RequestInit) => {
+      calls.push({
+        url,
+        body: init.body,
+        contentType: new Headers(init.headers).get('Content-Type'),
+      });
+      if (url === '/api/blobs/image') {
+        return Promise.resolve({
+          ok: imageStatus === 200,
+          status: imageStatus,
+          json: () => Promise.resolve({ blob }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ surveyUri: 'at://x/y/z', handle: 'a' }),
+      });
+    }) as unknown as typeof fetch;
+  }
+
+  beforeEach(async () => {
+    await savePendingPhoto({
+      localId: 'photo-1',
+      surveyRkey: survey.surveyRkey,
+      bytes: new Uint8Array([1, 2, 3]).buffer,
+      mimeType: 'image/jpeg',
+    });
+    mockFetch();
+  });
+
+  test('uploads the blob before posting the survey', async () => {
+    await uploadPendingSurvey(survey);
+    expect(calls.map((c) => c.url)).toEqual([
+      '/api/blobs/image',
+      '/api/surveys',
+    ]);
+    expect(calls[0].contentType).toBe('image/jpeg');
+    expect(new Uint8Array(calls[0].body as ArrayBuffer)).toEqual(
+      new Uint8Array([1, 2, 3]),
+    );
+  });
+
+  test('posts media inputs in place of local photos', async () => {
+    await uploadPendingSurvey(survey);
+    const body = JSON.parse(calls[1].body as string);
+    expect(body.occurrences[0]).not.toHaveProperty('media');
+    expect(body.occurrences[1].photos).toBeUndefined();
+    expect(body.occurrences[1].localId).toBe('occ-1');
+    expect(body.occurrences[1].media).toEqual([
+      {
+        localId: 'photo-1',
+        image: blob,
+        alt: 'A bee',
+        aspectRatio: { width: 4, height: 3 },
+      },
+    ]);
+  });
+
+  test('a failed image upload stops before the survey is posted', async () => {
+    mockFetch(500);
+    await expect(uploadPendingSurvey(survey)).rejects.toThrow();
+    expect(calls.map((c) => c.url)).toEqual(['/api/blobs/image']);
+  });
+
+  test('photos are kept until the draft is deleted, so a retry still has them', async () => {
+    await uploadPendingSurvey(survey);
+    expect(await getPendingPhoto('photo-1')).toBeDefined();
+  });
+
+  test('a photo whose bytes are gone does not strand the survey', async () => {
+    await deletePendingPhoto('photo-1');
+    await uploadPendingSurvey(survey);
+    expect(calls.map((c) => c.url)).toEqual(['/api/surveys']);
+  });
+});
+
+describe('pending photos', () => {
+  const photoFor = (localId: string, surveyRkey: string) => ({
+    localId,
+    surveyRkey,
+    bytes: new Uint8Array([1]).buffer,
+    mimeType: 'image/png',
+  });
+
+  test('round-trip their bytes', async () => {
+    await savePendingPhoto(photoFor('rt', 'ddddddddddddd'));
+    const stored = await getPendingPhoto('rt');
+    expect(new Uint8Array(stored?.bytes as ArrayBuffer)).toEqual(
+      new Uint8Array([1]),
+    );
+  });
+
+  test('deletePendingSurvey removes only that survey’s photos', async () => {
+    const id = await savePendingSurvey({
+      ...baseSurvey,
+      surveyRkey: 'eeeeeeeeeeeee',
+    });
+    await savePendingPhoto(photoFor('mine', 'eeeeeeeeeeeee'));
+    await savePendingPhoto(photoFor('theirs', 'fffffffffffff'));
+    await deletePendingSurvey(id);
+    expect(await getPendingPhoto('mine')).toBeUndefined();
+    expect(await getPendingPhoto('theirs')).toBeDefined();
+  });
+
+  test('deletePendingSurveyByRkey removes the photos too', async () => {
+    await savePendingSurvey({ ...baseSurvey, surveyRkey: 'ggggggggggggg' });
+    await savePendingPhoto(photoFor('gone', 'ggggggggggggg'));
+    await deletePendingSurveyByRkey('ggggggggggggg');
+    expect(await getPendingPhoto('gone')).toBeUndefined();
+  });
+
+  test('deletePendingPhotos clears a survey with no draft row (editing)', async () => {
+    await savePendingPhoto(photoFor('edit', 'hhhhhhhhhhhhh'));
+    await deletePendingPhotos('hhhhhhhhhhhhh');
+    expect(await getPendingPhoto('edit')).toBeUndefined();
   });
 });

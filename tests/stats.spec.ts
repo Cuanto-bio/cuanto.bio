@@ -45,8 +45,10 @@ test.describe('/api/protocols', () => {
   test('includes targets in the listed protocols', async ({ request }) => {
     const resp = await request.get('/api/protocols');
     const body = await resp.json();
+    // Other workers seed protocols with the same title, and seedProtocol adds
+    // targets after the protocol, so pick this spec's own by its handle.
     const seeded = body.find(
-      (p: { record: { title: string } }) => p.record.title === 'Test Protocol',
+      (p: { handle: string }) => p.handle === `user-${DID.split(':').pop()}`,
     );
     expect(seeded).toBeDefined();
     expect(Array.isArray(seeded.targets)).toBe(true);

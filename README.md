@@ -102,7 +102,7 @@ Create three Railway services in a project:
 | `TAP_WEBHOOK_URL` | Internal Railway URL of the app's webhook endpoint, e.g. `https://<app-internal>/api/tap/webhook` |
 | `TAP_ADMIN_PASSWORD` | Must match the value set on the app service |
 | `TAP_SIGNAL_COLLECTION` | `bio.cuanto.surveyProtocol` |
-| `TAP_COLLECTION_FILTERS` | `bio.cuanto.surveyProtocol,bio.cuanto.protocolTarget,bio.cuanto.surveyTarget,bio.cuanto.survey,bio.cuanto.surveyProtocol.follow,bio.lexicons.temp.v0-1.occurrence,bio.lexicons.temp.v0-1.identification,bio.lexicons.temp.v0-1.remark` |
+| `TAP_COLLECTION_FILTERS` | `bio.cuanto.surveyProtocol,bio.cuanto.protocolTarget,bio.cuanto.surveyTarget,bio.cuanto.survey,bio.cuanto.surveyProtocol.follow,bio.lexicons.temp.v0-1.occurrence,bio.lexicons.temp.v0-1.identification,bio.lexicons.temp.v0-1.remark,bio.lexicons.temp.v0-1.media` |
 
 ### Migrations
 
@@ -139,7 +139,7 @@ railway redeploy --service <tap-service-name>
 
 TAP will replay all known records through the webhook on startup. Set `TAP_NO_REPLAY=true` again afterward to prevent re-replaying on future restarts.
 
-To re-ingest a single repo's surveys, occurrences, identifications, and remarks straight
+To re-ingest a single repo's surveys, occurrences, identifications, remarks, and photos straight
 from its PDS, e.g. records TAP missed or skipped because the app didn't handle them yet:
 
 ```sh

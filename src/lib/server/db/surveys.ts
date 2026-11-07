@@ -6,6 +6,7 @@ import type { Occurrence, Survey } from '$lib/offline/db';
 import type { SurveyParams } from '$lib/surveys.js';
 import { getIdentificationsForOccurrences } from './identifications.js';
 import sql from './index.js';
+import { attachMedia } from './media.js';
 import { getRemarksByUris } from './remarks.js';
 
 function extractSurveyCoords(
@@ -238,8 +239,13 @@ export async function getSurveyDetailByHandleAndRkey(
     ...o,
     identification: identsByOccurrence.get(o.at_uri),
   }));
-  const [detail] = await attachRemarks(
-    toSurveyResponse([survey], groupOccurrencesBySurvey(occurrencesWithIdents)),
+  const [detail] = await attachMedia(
+    await attachRemarks(
+      toSurveyResponse(
+        [survey],
+        groupOccurrencesBySurvey(occurrencesWithIdents),
+      ),
+    ),
   );
   return detail;
 }

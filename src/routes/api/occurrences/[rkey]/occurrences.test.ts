@@ -27,6 +27,10 @@ vi.mock('$lib/server/db/identifications', () => ({
   insertIdentification: vi.fn(),
 }));
 
+vi.mock('$lib/server/survey-records', () => ({
+  deleteMedia: vi.fn(),
+}));
+
 vi.mock('$lib/logger', () => ({
   default: { child: vi.fn().mockReturnValue({ error: vi.fn() }) },
 }));
@@ -45,6 +49,7 @@ import {
   PdsSessionExpiredError,
   putRecord,
 } from '$lib/server/pds';
+import { deleteMedia } from '$lib/server/survey-records';
 import { DELETE, PATCH } from './+server';
 
 const DID = 'did:test:occ-spec';
@@ -431,6 +436,45 @@ describe('DELETE /api/occurrences/[rkey]', () => {
   test('calls deleteOccurrenceByUri in DB', async () => {
     await callDelete();
     expect(deleteOccurrenceByUri).toHaveBeenCalledWith(OCC_URI);
+  });
+
+  describe('with photos', () => {
+    const MINE = `at://${DID}/bio.lexicons.temp.v0-1.media/m1`;
+    const THEIRS = 'at://did:plc:other/bio.lexicons.temp.v0-1.media/m2';
+
+    beforeEach(() => {
+      vi.mocked(getOccurrenceByRkeyAndDid).mockResolvedValue({
+        ...BASE_OCCURRENCE,
+        record: {
+          ...BASE_OCCURRENCE.record,
+          media: [
+            { uri: MINE, cid: 'a' },
+            { uri: THEIRS, cid: 'b' },
+          ],
+        },
+      } as never);
+    });
+
+    test('deletes its own photos after the occurrence, never another repo’s', async () => {
+      await callDelete();
+      expect(deleteMedia).toHaveBeenCalledTimes(1);
+      expect(deleteMedia).toHaveBeenCalledWith(MINE);
+      expect(vi.mocked(deleteRecord).mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(deleteMedia).mock.invocationCallOrder[0],
+      );
+    });
+
+    test('keeps the photos when the occurrence could not be deleted', async () => {
+      vi.mocked(deleteRecord).mockRejectedValueOnce(new Error('PDS down'));
+      await callDelete();
+      expect(deleteMedia).not.toHaveBeenCalled();
+    });
+
+    test('reports success when only a photo failed to delete', async () => {
+      vi.mocked(deleteMedia).mockRejectedValueOnce(new Error('PDS down'));
+      const res = await callDelete();
+      expect(res.status).toBe(200);
+    });
   });
 
   test('returns 200 on success', async () => {

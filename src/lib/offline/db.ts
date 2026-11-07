@@ -1,4 +1,4 @@
-import type { DBSchema, IDBPDatabase } from 'idb';
+import type { DBSchema, IDBPDatabase, IDBPObjectStore } from 'idb';
 import { openDB } from 'idb';
 import type { GpsBbox, GpsTrackPoint } from '$lib/gpx';
 import type { Main as AtProtocolTarget } from '$lib/lexicons/bio/cuanto/protocolTarget.defs.js';
@@ -8,6 +8,7 @@ import type { Main as AtOccurrence } from '$lib/lexicons/bio/lexicons/temp/v0-1/
 import logger from '$lib/logger';
 import type { RemarkInput } from '$lib/remarks';
 import type { IncidentalOccurrence } from '$lib/surveys';
+import type { DocumentPhoto } from '$lib/targetOccurrences';
 import type { TargetFilterState } from '$lib/targets.svelte';
 import { generateTid } from '$lib/tid';
 import { CUANTO_IDB_VERSION } from './constants';
@@ -63,6 +64,19 @@ export interface Occurrence {
     body: string;
     license?: string;
   };
+  // The media records named by record.media, hydrated server-side.
+  media?: OccurrenceMedia[];
+}
+
+export interface OccurrenceMedia {
+  atUri: string;
+  // The media record's CID, as in the occurrence's strong ref.
+  cid: string;
+  url: string;
+  mimeType: string;
+  alt?: string;
+  aspectRatio?: { width: number; height: number };
+  license?: string;
 }
 
 export interface Survey {
@@ -114,6 +128,13 @@ export interface PendingSurvey {
     organismQuantity?: string;
     // The surveyor's remark about this occurrence, uploaded like eventRemark.
     remark?: RemarkInput;
+    // Set on an occurrence with photos, to tell it from the target's others and
+    // keep its record key stable across retries. Absent on the remainder.
+    localId?: string;
+    // Only metadata: this row is rewritten on every autosave and serialized
+    // into the localStorage write-ahead log, so the bytes live in the
+    // pending-photos store. See PendingPhoto.
+    photos?: DocumentPhoto[];
   }[];
   incidentals?: IncidentalOccurrence[];
   gpsTrack?: GpsTrackPoint[];
@@ -144,6 +165,20 @@ export interface PendingSurvey {
   // reopens it the same way (#87). Absent on drafts saved before this field
   // existed, which resume as "now".
   mode?: 'now' | 'past';
+}
+
+// A photo's bytes, held until they upload. Exact original bytes, so EXIF
+// survives for https://tangled.org/cuanto.bio/cuanto.bio/issues/110's follow-up.
+// An ArrayBuffer rather than a Blob because IndexedDB blobs have been unreliable
+// on iOS.
+export interface PendingPhoto {
+  localId: string;
+  surveyRkey: string;
+  bytes: ArrayBuffer;
+  mimeType: string;
+  // Epoch ms when stored, so sweepStalePendingPhotos can tell an abandoned
+  // photo from one just picked. Missing on photos stored before it existed.
+  createdAt?: number;
 }
 
 export interface IdbUser {
@@ -180,6 +215,11 @@ interface CuantoDB extends DBSchema {
     key: number;
     value: PendingSurvey;
     autoIncrement: true;
+  };
+  'pending-photos': {
+    key: string;
+    value: PendingPhoto;
+    indexes: { 'by-survey': string };
   };
   'followed-protocols': {
     key: string;
@@ -278,6 +318,11 @@ function getDB(): Promise<IDBPDatabase<CuantoDB>> {
           keyPath: 'id',
           autoIncrement: true,
         });
+      }
+      if (oldVersion < 12) {
+        db.createObjectStore('pending-photos', {
+          keyPath: 'localId',
+        }).createIndex('by-survey', 'surveyRkey');
       }
       // v8: occurrence shape changed from {count: number} to {organismQuantity: string}.
       // Data migration is handled lazily in getPendingSurveys() because the upgrade
@@ -657,9 +702,97 @@ export async function getPendingSurveys(): Promise<PendingSurvey[]> {
   return surveys;
 }
 
+// Deletes a survey's photos within a transaction already open on the store.
+async function deletePhotosIn(
+  store: IDBPObjectStore<
+    CuantoDB,
+    ('pending-surveys' | 'pending-photos')[],
+    'pending-photos',
+    'readwrite'
+  >,
+  surveyRkey: string,
+) {
+  const keys = await store.index('by-survey').getAllKeys(surveyRkey);
+  await Promise.all(keys.map((key) => store.delete(key)));
+}
+
+// A survey's photos go in the same transaction as its row, never before: a
+// crash between uploading and deleting leaves a draft that retries, and it
+// needs its photos or the retry would publish over them.
 export async function deletePendingSurvey(id: number): Promise<void> {
   const db = await getDB();
-  await db.delete('pending-surveys', id);
+  const tx = db.transaction(['pending-surveys', 'pending-photos'], 'readwrite');
+  const surveys = tx.objectStore('pending-surveys');
+  const remove = async () => {
+    const survey = await surveys.get(id);
+    await surveys.delete(id);
+    if (survey?.surveyRkey) {
+      await deletePhotosIn(tx.objectStore('pending-photos'), survey.surveyRkey);
+    }
+  };
+  // Awaited together with tx.done so a failed request doesn't leave the
+  // transaction's own rejection unhandled.
+  await Promise.all([remove(), tx.done]);
+}
+
+export async function savePendingPhoto(photo: PendingPhoto): Promise<void> {
+  const db = await getDB();
+  await db.put('pending-photos', photo);
+}
+
+export async function getPendingPhoto(
+  localId: string,
+): Promise<PendingPhoto | undefined> {
+  const db = await getDB();
+  return db.get('pending-photos', localId);
+}
+
+export async function deletePendingPhoto(localId: string): Promise<void> {
+  const db = await getDB();
+  await db.delete('pending-photos', localId);
+}
+
+/** Clears a survey's photos when it has no draft row, as when editing. */
+export async function deletePendingPhotos(surveyRkey: string): Promise<void> {
+  const db = await getDB();
+  const tx = db.transaction('pending-photos', 'readwrite');
+  const remove = async () => {
+    const keys = await tx.store.index('by-survey').getAllKeys(surveyRkey);
+    await Promise.all(keys.map((key) => tx.store.delete(key)));
+  };
+  await Promise.all([remove(), tx.done]);
+}
+
+const STALE_PHOTO_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Deletes photos nothing can use any more: an edit's, which has no draft to
+ * come back to, or a draft's whose row is gone. Saving, cancelling and leaving
+ * clear them already, but not when the app is killed first. A day's grace
+ * spares an edit open in another tab, and a photo stored just before its
+ * draft's first save.
+ */
+export async function sweepStalePendingPhotos(now = Date.now()): Promise<void> {
+  const db = await getDB();
+  const tx = db.transaction(['pending-surveys', 'pending-photos'], 'readwrite');
+  const sweep = async () => {
+    const drafts = new Set(
+      (await tx.objectStore('pending-surveys').getAll()).map(
+        (s) => s.surveyRkey,
+      ),
+    );
+    const photos = tx.objectStore('pending-photos');
+    let cursor = await photos.openCursor();
+    while (cursor) {
+      const { surveyRkey, createdAt } = cursor.value;
+      const stale = !createdAt || now - createdAt > STALE_PHOTO_MS;
+      const unreachable =
+        surveyRkey.startsWith('edit:') || !drafts.has(surveyRkey);
+      if (stale && unreachable) await cursor.delete();
+      cursor = await cursor.continue();
+    }
+  };
+  await Promise.all([sweep(), tx.done]);
 }
 
 /**
@@ -674,13 +807,15 @@ export async function deletePendingSurveyByRkey(
   surveyRkey: string,
 ): Promise<void> {
   const db = await getDB();
-  const tx = db.transaction('pending-surveys', 'readwrite');
+  const tx = db.transaction(['pending-surveys', 'pending-photos'], 'readwrite');
+  const surveys = tx.objectStore('pending-surveys');
   const remove = async () => {
-    for (const s of await tx.store.getAll()) {
+    for (const s of await surveys.getAll()) {
       if (s.surveyRkey === surveyRkey && s.id != null) {
-        await tx.store.delete(s.id);
+        await surveys.delete(s.id);
       }
     }
+    await deletePhotosIn(tx.objectStore('pending-photos'), surveyRkey);
   };
   // Awaited together with tx.done so a failed request doesn't leave the
   // transaction's own rejection unhandled.
@@ -879,12 +1014,14 @@ export async function clearIdb(): Promise<void> {
       'user',
       'gps-tracks',
       'diagnostics',
+      'pending-photos',
     ],
     'readwrite',
   );
   await Promise.all([
     tx.objectStore('cached-protocols').clear(),
     tx.objectStore('pending-surveys').clear(),
+    tx.objectStore('pending-photos').clear(),
     tx.objectStore('followed-protocols').clear(),
     tx.objectStore('cached-surveys').clear(),
     tx.objectStore('user').clear(),

@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
+vi.mock('$lib/server/db/media', () => ({
+  attachMedia: vi.fn((surveys) => Promise.resolve(surveys)),
+}));
+
 vi.mock('$lib/server/db/surveys', () => ({
   getSurveysByDid: vi.fn(),
   getOccurrencesForSurveys: vi.fn(),

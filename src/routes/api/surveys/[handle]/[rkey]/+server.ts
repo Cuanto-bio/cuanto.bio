@@ -11,6 +11,12 @@ import { bbox, geo } from '$lib/lexicons/community/lexicon/location';
 import * as Place from '$lib/lexicons/org/atgeo/place';
 import type { Main as AtgeoPlace } from '$lib/lexicons/org/atgeo/place.defs';
 import {
+  isMediaRef,
+  type MediaInput,
+  ownMediaUris,
+  validateOccurrenceMedia,
+} from '$lib/media';
+import {
   mergeOccurrenceMetadata,
   occurrenceMetadataFromSurveyInput,
 } from '$lib/occurrenceMetadata';
@@ -36,13 +42,15 @@ import { createRecord, deleteRecord, putRecord } from '$lib/server/pds';
 import { pdsAuthErrorResponse } from '$lib/server/pds-error-response';
 import {
   attachIdentificationToOccurrence,
+  deleteMedia,
   deleteRemark,
   remarkLicenseResolver,
+  writeOccurrenceMedia,
   writeRemark,
 } from '$lib/server/survey-records';
 import { eventDateIsInFuture } from '$lib/server/survey-validation';
 import { surveyTargetUriFor } from '$lib/surveyTargets';
-import { generateTid } from '$lib/tid';
+import { generateTid, occurrenceRkey } from '$lib/tid';
 import type { RequestHandler } from './$types';
 
 const log = logger.child({ component: 'api-surveys-detail' });
@@ -182,6 +190,15 @@ export const DELETE: RequestHandler = async ({ params, locals, url }) => {
         log.error({ err, at_uri }, 'Failed to delete occurrence from PDS');
         continue;
       }
+      const occurrence = survey.occurrences.find((o) => o.atUri === at_uri);
+      for (const mediaUri of ownMediaUris(did, occurrence?.record.media)) {
+        try {
+          await deleteMedia(mediaUri);
+        } catch (err) {
+          // Same as the remark below: past the point of stopping.
+          log.error({ err, mediaUri }, 'Failed to delete occurrence media');
+        }
+      }
       const occRemarkUri = remarkUriByOccurrence.get(at_uri);
       if (!occRemarkUri) continue;
       try {
@@ -215,6 +232,13 @@ type OccurrenceEditInput = {
   organismQuantity: string;
   // Same tri-state as eventRemark, for this occurrence's remark.
   remark?: RemarkInput | null;
+  // Set on a new occurrence with photos, to keep its record key stable across
+  // retries.
+  localId?: string;
+  // Undefined (or null) preserves the occurrence's photos. An array is the full
+  // list: existing ones as refs, new ones as uploaded blobs. A photo left out of
+  // it is deleted once the occurrence stops naming it.
+  media?: MediaInput[];
 };
 
 type IncidentalEditInput = {
@@ -262,10 +286,12 @@ type SurveyEditInput = {
 // The occurrence's own remark goes too, after the occurrence: a remark nothing
 // references fills no term, so keeping it would only leave an orphan. If the
 // occurrence could not be deleted from the PDS it still names the remark, so
-// the remark is kept rather than left as a dangling reference.
+// the remark is kept rather than left as a dangling reference. Its photos follow
+// the same rule.
 async function deleteOccurrenceAndIdentifications(
   atUri: string,
   remarkUri: string | undefined,
+  mediaUris: string[],
 ): Promise<void> {
   const identRows = await deleteIdentificationsByOccurrenceUris([atUri]);
   for (const { at_uri } of identRows) {
@@ -285,6 +311,7 @@ async function deleteOccurrenceAndIdentifications(
   // An auth failure here propagates after the occurrence is already gone, and
   // a retried PUT no longer finds it in the survey, so the remark is orphaned.
   // The session would have to expire between these two calls; accepted.
+  for (const mediaUri of mediaUris) await deleteMedia(mediaUri);
   if (remarkUri) await deleteRemark(remarkUri);
 }
 
@@ -341,14 +368,23 @@ async function putSurvey(
   }
 
   for (const [i, occ] of body.occurrences.entries()) {
-    if (occ.remark == null) continue;
     const existing = survey.occurrences.find((o) => o.atUri === occ.atUri);
-    const remarkError = validateRemark(
-      occ.remark,
-      `occurrences[${i}].remark`,
-      existing?.remark?.license,
-    );
-    if (remarkError) error(422, remarkError);
+    if (occ.remark != null) {
+      const remarkError = validateRemark(
+        occ.remark,
+        `occurrences[${i}].remark`,
+        existing?.remark?.license,
+      );
+      if (remarkError) error(422, remarkError);
+    }
+    if (occ.media != null) {
+      const mediaError = validateOccurrenceMedia(
+        occ.media,
+        `occurrences[${i}].media`,
+        new Set(existing?.record.media?.map((m) => m.uri)),
+      );
+      if (mediaError) error(422, mediaError);
+    }
   }
 
   // Validate incidentals before touching anything
@@ -534,6 +570,23 @@ async function putSurvey(
             occ.remark,
             licenseFor,
           );
+        // Written before the occurrence and deleted after it, like the remark.
+        // A kept photo takes the CID the occurrence already names, not the
+        // client's; validation has already confirmed the occurrence names it.
+        const existingRefs = new Map(
+          (existingOcc?.record.media ?? []).map((m) => [m.uri as string, m]),
+        );
+        const media =
+          occ.media == null
+            ? (existingOcc?.record.media ?? [])
+            : await writeOccurrenceMedia(
+                did,
+                surveyRkey,
+                occ.media.map((m) =>
+                  isMediaRef(m) ? (existingRefs.get(m.uri) ?? m) : m,
+                ),
+              );
+        const kept = new Set(media.map((m) => m.uri as string));
         const withIdent = {
           ...occRecord,
           ...(existingOcc?.record.acceptedIdentificationID
@@ -545,17 +598,25 @@ async function putSurvey(
           ...(occurrenceRemarksID
             ? { occurrenceRemarksID: occurrenceRemarksID as l.AtUriString }
             : {}),
+          ...(media.length > 0 ? { media } : {}),
         };
         await putRecord(did, Occurrence.$type, occRkey, withIdent);
         await insertOccurrence(did, occRkey, withIdent, occ.atUri);
         if (remarkUriToDelete) await deleteRemark(remarkUriToDelete);
+        for (const uri of ownMediaUris(did, existingOcc?.record.media)) {
+          if (!kept.has(uri)) await deleteMedia(uri);
+        }
       }
       // else: zero count and not explicitly deleted — preserve as-is.
     } else if (hasCount) {
       // New occurrence. putRecord at a fresh rkey rather than createRecord, so
       // the occurrence's AT-URI is known before the write and its remark can be
-      // written first.
-      const occRkey = generateTid();
+      // written first. One with a client id takes its key from that, as on
+      // create, so a retried save overwrites it rather than counting its
+      // individuals twice (#13).
+      const occRkey = occ.localId
+        ? occurrenceRkey(surveyRkey, occ.surveyTargetUri, occ.localId)
+        : generateTid();
       const occUri = `at://${did}/${Occurrence.$nsid}/${occRkey}`;
       const { remarksID: occurrenceRemarksID } = await resolveRemarkEdit(
         did,
@@ -565,6 +626,11 @@ async function putSurvey(
         undefined,
         occ.remark,
         licenseFor,
+      );
+      const media = await writeOccurrenceMedia(
+        did,
+        surveyRkey,
+        occ.media ?? [],
       );
       const occRecord = Occurrence.$build({
         ...occMeta,
@@ -579,6 +645,7 @@ async function putSurvey(
         ...(occurrenceRemarksID
           ? { occurrenceRemarksID: occurrenceRemarksID as l.AtUriString }
           : {}),
+        ...(media.length > 0 ? { media } : {}),
       });
       const { cid: occCid } = await putRecord(
         did,
@@ -643,6 +710,9 @@ async function putSurvey(
           ...(existingOcc?.record.occurrenceRemarksID
             ? { occurrenceRemarksID: existingOcc.record.occurrenceRemarksID }
             : {}),
+          ...(existingOcc?.record.media
+            ? { media: existingOcc.record.media }
+            : {}),
         };
         await putRecord(did, Occurrence.$type, occRkey, withIdent);
         await insertOccurrence(did, occRkey, withIdent, inc.atUri);
@@ -701,6 +771,7 @@ async function putSurvey(
     await deleteOccurrenceAndIdentifications(
       atUri,
       ownRemarkUri(did, existing?.record.occurrenceRemarksID),
+      ownMediaUris(did, existing?.record.media),
     );
   }
 

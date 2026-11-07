@@ -239,6 +239,15 @@ export const SURVEY_SCHEMA = {
       'boolean',
       `${ECO}isAbsenceReported`,
     ),
+    // Humboldt Extension term; not part of the DwC-DP survey table. Event-level
+    // in Humboldt, so it extends this table rather than survey-target.
+    eco(
+      'isLeastSpecificTargetCategoryQuantityInclusive',
+      'Is Least Specific Target Category Quantity Inclusive',
+      'The total detected quantity for a dwc:Taxon in a dwc:Event is given explicitly in a single record. When false, the dwc:organismQuantity values of its records must be added to get the total.',
+      'boolean',
+      `${ECO}isLeastSpecificTargetCategoryQuantityInclusive`,
+    ),
   ],
   primaryKey: 'surveyID',
   foreignKeys: [

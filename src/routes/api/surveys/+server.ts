@@ -10,6 +10,7 @@ import * as Occurrence from '$lib/lexicons/bio/lexicons/temp/v0-1/occurrence';
 import { bbox, geo } from '$lib/lexicons/community/lexicon/location';
 import * as Place from '$lib/lexicons/org/atgeo/place';
 import type { Main as AtgeoPlace } from '$lib/lexicons/org/atgeo/place.defs';
+import { type MediaInput, validateOccurrenceMedia } from '$lib/media';
 import {
   type OccurrenceMetadata,
   occurrenceMetadataFromSurveyInput,
@@ -17,6 +18,7 @@ import {
 import { type RemarkInput, validateRemark } from '$lib/remarks';
 import sql from '$lib/server/db';
 import { getIdentificationsForOccurrences } from '$lib/server/db/identifications';
+import { attachMedia } from '$lib/server/db/media';
 import type { ProtocolRow } from '$lib/server/db/survey-protocols';
 import { getProtocolByUri } from '$lib/server/db/survey-protocols';
 import {
@@ -36,12 +38,13 @@ import { pdsAuthErrorResponse } from '$lib/server/pds-error-response';
 import {
   attachIdentificationToOccurrence,
   remarkLicenseResolver,
+  writeOccurrenceMedia,
   writeRemark,
 } from '$lib/server/survey-records';
 import { eventDateIsInFuture } from '$lib/server/survey-validation';
 import type { IncidentalInput } from '$lib/surveys';
 import { surveyTargetUriFor } from '$lib/surveyTargets';
-import { deterministicTid } from '$lib/tid';
+import { deterministicTid, occurrenceRkey } from '$lib/tid';
 import type { RequestHandler } from './$types';
 
 const log = logger.child({ component: 'api-surveys' });
@@ -63,12 +66,14 @@ export const GET: RequestHandler = async ({ locals }) => {
     identification: identsByOccurrence.get(o.at_uri),
   }));
   return json(
-    // /app/surveys caches these, so they carry the remark for the same reason
-    // /api/sync does (see attachRemarks).
-    await attachRemarks(
-      toSurveyResponse(
-        surveys,
-        groupOccurrencesBySurvey(occurrencesWithIdents),
+    // /app/surveys caches these, so they carry the remark and photos for the
+    // same reason /api/sync does (see attachRemarks).
+    await attachMedia(
+      await attachRemarks(
+        toSurveyResponse(
+          surveys,
+          groupOccurrencesBySurvey(occurrencesWithIdents),
+        ),
       ),
     ),
   );
@@ -82,6 +87,12 @@ type OccurrenceInput = {
   // bio.lexicons.temp.v0-1.remark record and referenced from the occurrence's
   // occurrenceRemarksID. `license` works as on eventRemark.
   remark?: RemarkInput;
+  // Tells apart a target's occurrences. Absent on the one without a client id:
+  // the remainder, or the only occurrence of the target.
+  localId?: string;
+  // Photos, already uploaded as blobs. Their media records are written here,
+  // before the occurrence, so it never names a record that does not exist.
+  media?: MediaInput[];
 };
 
 type TrackInput = {
@@ -198,10 +209,15 @@ async function createOccurrence(
   occMeta: OccurrenceMetadata,
   licenseFor: (picked?: string) => Promise<string>,
 ) {
-  // Deterministic rkey (stable per survey + target) so a retried POST reuses it
-  // and putRecord overwrites instead of duplicating the occurrence (#13). Each
-  // target appears at most once per survey, so the seed is unique.
-  const occRkey = deterministicTid(`${surveyRkey}/${inputOcc.surveyTargetUri}`);
+  // Deterministic rkey so a retried POST reuses it and putRecord overwrites
+  // instead of duplicating the occurrence (#13). A target can have several
+  // occurrences, so the seed includes the client's id for all but the one
+  // without media, whose seed stays stable per survey + target.
+  const occRkey = occurrenceRkey(
+    surveyRkey,
+    inputOcc.surveyTargetUri,
+    inputOcc.localId,
+  );
 
   // As with the survey's remark, write this first so the occurrence never
   // points at a record that does not exist. Knowing the rkey up front means
@@ -218,6 +234,12 @@ async function createOccurrence(
       )
     : null;
 
+  const media = await writeOccurrenceMedia(
+    did,
+    surveyRkey,
+    inputOcc.media ?? [],
+  );
+
   const occurrenceRecord = Occurrence.$build({
     ...occMeta,
     eventID: surveyUri as l.AtUriString,
@@ -233,6 +255,7 @@ async function createOccurrence(
     ...(occurrenceRemarksID
       ? { occurrenceRemarksID: occurrenceRemarksID as l.AtUriString }
       : {}),
+    ...(media.length > 0 ? { media } : {}),
   });
   const { uri: occUri, cid: occCid } = await putRecord(
     did,
@@ -315,9 +338,23 @@ async function postSurvey(request: Request, did: string) {
   }
 
   for (const [i, occ] of body.occurrences.entries()) {
-    if (occ.remark == null) continue;
-    const remarkError = validateRemark(occ.remark, `occurrences[${i}].remark`);
-    if (remarkError) throw error(422, remarkError);
+    if (occ.remark != null) {
+      const remarkError = validateRemark(
+        occ.remark,
+        `occurrences[${i}].remark`,
+      );
+      if (remarkError) throw error(422, remarkError);
+    }
+    if (occ.media != null) {
+      if (!occ.localId) {
+        throw error(422, `occurrences[${i}].localId is required with media`);
+      }
+      const mediaError = validateOccurrenceMedia(
+        occ.media,
+        `occurrences[${i}].media`,
+      );
+      if (mediaError) throw error(422, mediaError);
+    }
   }
 
   if (body.track) {

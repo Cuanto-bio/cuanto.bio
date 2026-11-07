@@ -1,1 +1,1 @@
-export const CUANTO_IDB_VERSION = 11;
+export const CUANTO_IDB_VERSION = 12;

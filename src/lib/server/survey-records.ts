@@ -1,6 +1,7 @@
 import type { l } from '@atproto/lex';
 import type { TaxonScope } from '$lib/lexicons/bio/cuanto/protocolTarget.defs';
 import * as Identification from '$lib/lexicons/bio/lexicons/temp/v0-1/identification';
+import * as Media from '$lib/lexicons/bio/lexicons/temp/v0-1/media';
 import * as Occurrence from '$lib/lexicons/bio/lexicons/temp/v0-1/occurrence';
 import * as Remark from '$lib/lexicons/bio/lexicons/temp/v0-1/remark';
 import {
@@ -8,7 +9,9 @@ import {
   isKnownLicense,
   type RemarkLicense,
 } from '$lib/licenses';
+import { DEFAULT_MEDIA_LICENSE, isMediaRef, type MediaInput } from '$lib/media';
 import { insertIdentification } from '$lib/server/db/identifications';
+import { deleteMediaByAtUri, insertMedia } from '$lib/server/db/media';
 import { deleteRemarkByAtUri, insertRemark } from '$lib/server/db/remarks';
 import { insertOccurrence } from '$lib/server/db/surveys';
 import { getDefaultRemarkLicense } from '$lib/server/db/users';
@@ -18,6 +21,7 @@ import {
   PdsSessionExpiredError,
   putRecord,
 } from '$lib/server/pds';
+import { deterministicTid } from '$lib/tid';
 
 const log = logger.child({ component: 'survey-records' });
 
@@ -184,4 +188,58 @@ export async function deleteRemark(remarkUri: string): Promise<void> {
     log.error({ err, remarkUri }, 'Failed to delete remark record');
   }
   await deleteRemarkByAtUri(remarkUri);
+}
+
+/**
+ * Writes the media records for an occurrence's photos and returns the strong
+ * refs for the occurrence, in order. Refs to existing records pass through.
+ *
+ * Call this before writing the occurrence so it never names a record that does
+ * not exist. Unlike a remark, a failure here is left to propagate: the photo is
+ * the point of the occurrence, and a queued survey can simply retry.
+ *
+ * Each record's key derives from the photo's localId, so a retried create or
+ * edit overwrites it instead of leaving a second one (#13).
+ */
+export async function writeOccurrenceMedia(
+  did: string,
+  surveyRkey: string,
+  media: MediaInput[],
+): Promise<{ uri: l.AtUriString; cid: l.CidString }[]> {
+  const refs: { uri: l.AtUriString; cid: l.CidString }[] = [];
+  for (const input of media) {
+    if (isMediaRef(input)) {
+      refs.push({
+        uri: input.uri as l.AtUriString,
+        cid: input.cid as l.CidString,
+      });
+      continue;
+    }
+    const rkey = deterministicTid(`${surveyRkey}/media/${input.localId}`);
+    const record = Media.$build({
+      image: input.image as unknown as l.BlobRef,
+      ...(input.alt ? { alt: input.alt } : {}),
+      ...(input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}),
+      license: DEFAULT_MEDIA_LICENSE,
+    });
+    const { uri, cid } = await putRecord(did, Media.$nsid, rkey, record);
+    await insertMedia(did, rkey, record, uri, cid);
+    refs.push({ uri: uri as l.AtUriString, cid: cid as l.CidString });
+  }
+  return refs;
+}
+
+/**
+ * Removes a media record. As with deleteRemark, the caller is responsible for
+ * first clearing the reference to it. The image blob is the PDS's to collect
+ * once no record references it.
+ */
+export async function deleteMedia(mediaUri: string): Promise<void> {
+  try {
+    await deleteRecord(mediaUri);
+  } catch (err) {
+    if (err instanceof PdsSessionExpiredError) throw err;
+    log.error({ err, mediaUri }, 'Failed to delete media record');
+  }
+  await deleteMediaByAtUri(mediaUri);
 }

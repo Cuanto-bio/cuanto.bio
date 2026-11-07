@@ -831,3 +831,237 @@ describe('GET /api/surveys/[handle]/[rkey]', () => {
     expect(resp?.status).toBe(401);
   });
 });
+
+describe('PUT /api/surveys/[handle]/[rkey] — occurrence media', () => {
+  const MEDIA_URI = `at://${DID}/bio.lexicons.temp.v0-1.media/m1`;
+  const REF = { uri: MEDIA_URI, cid: FAKE_CID };
+  const image = {
+    $type: 'blob',
+    ref: { $link: FAKE_CID },
+    mimeType: 'image/jpeg',
+    size: 1000,
+  };
+  const SURVEY_WITH_MEDIA = {
+    ...FAKE_SURVEY_WITH_OCC,
+    occurrences: [
+      {
+        ...FAKE_SURVEY_WITH_OCC.occurrences[0],
+        record: {
+          ...FAKE_SURVEY_WITH_OCC.occurrences[0].record,
+          media: [REF],
+        },
+      },
+    ],
+  };
+  const baseOcc = {
+    atUri: OCC_URI,
+    surveyTargetUri: TARGET_URI,
+    organismQuantity: '4',
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getSurveyDetailByHandleAndRkey).mockResolvedValue(
+      SURVEY_WITH_MEDIA as never,
+    );
+    vi.mocked(getSurveyOwnerDid).mockResolvedValue(DID);
+    vi.mocked(putRecord).mockImplementation(async (did, collection, rkey) => ({
+      uri: `at://${did}/${collection}/${rkey}`,
+      cid: FAKE_CID,
+    }));
+  });
+
+  function occurrenceRecord(rkey = 'occ1') {
+    const call = vi
+      .mocked(putRecord)
+      .mock.calls.find(
+        ([, c, r]) => String(c).endsWith('.occurrence') && r === rkey,
+      );
+    return call?.[3] as { media?: unknown[] } | undefined;
+  }
+
+  test('preserves media when the payload does not mention it', async () => {
+    const resp = await callPut(DID, { ...basePutBody, occurrences: [baseOcc] });
+    expect(resp.status).toBe(200);
+    expect(occurrenceRecord()?.media).toEqual([REF]);
+    expect(deleteRecord).not.toHaveBeenCalled();
+  });
+
+  test('treats a null media list like an omitted one', async () => {
+    const resp = await callPut(DID, {
+      ...basePutBody,
+      occurrences: [{ ...baseOcc, media: null }],
+    });
+    expect(resp.status).toBe(200);
+    expect(occurrenceRecord()?.media).toEqual([REF]);
+    expect(deleteRecord).not.toHaveBeenCalled();
+  });
+
+  test('a kept photo keeps the CID the occurrence already names', async () => {
+    await callPut(DID, {
+      ...basePutBody,
+      occurrences: [{ ...baseOcc, media: [{ ...REF, cid: 'stale' }] }],
+    });
+    expect(occurrenceRecord()?.media).toEqual([REF]);
+  });
+
+  test('appends a new photo, writing its record first', async () => {
+    await callPut(DID, {
+      ...basePutBody,
+      occurrences: [{ ...baseOcc, media: [REF, { localId: 'new', image }] }],
+    });
+    const media = occurrenceRecord()?.media as { uri: string }[];
+    expect(media).toHaveLength(2);
+    expect(media[0]).toEqual(REF);
+    expect(media[1].uri).toContain('.media/');
+    const collections = vi.mocked(putRecord).mock.calls.map(([, c]) => c);
+    expect(
+      collections.findIndex((c) => String(c).endsWith('.media')),
+    ).toBeLessThan(
+      collections.findIndex((c) => String(c).endsWith('.occurrence')),
+    );
+  });
+
+  test('deletes a removed photo after the occurrence stops naming it', async () => {
+    await callPut(DID, {
+      ...basePutBody,
+      occurrences: [{ ...baseOcc, media: [] }],
+    });
+    expect(occurrenceRecord()?.media).toBeUndefined();
+    expect(deleteRecord).toHaveBeenCalledWith(MEDIA_URI);
+    const putOrder = vi.mocked(putRecord).mock.invocationCallOrder.at(-1) ?? 0;
+    expect(vi.mocked(deleteRecord).mock.invocationCallOrder[0]).toBeGreaterThan(
+      putOrder,
+    );
+  });
+
+  test('refuses to attach a media ref the occurrence does not already have', async () => {
+    const resp = await callPut(DID, {
+      ...basePutBody,
+      occurrences: [
+        {
+          ...baseOcc,
+          media: [
+            {
+              uri: 'at://did:other/bio.lexicons.temp.v0-1.media/x',
+              cid: FAKE_CID,
+            },
+          ],
+        },
+      ],
+    });
+    expect(resp.status).toBe(422);
+  });
+
+  test('a retried PUT reuses the keys of a new occurrence and its photo', async () => {
+    const body = {
+      ...basePutBody,
+      occurrences: [
+        baseOcc,
+        {
+          surveyTargetUri: TARGET_URI,
+          organismQuantity: '1',
+          localId: 'occ-local',
+          media: [{ localId: 'photo-local', image }],
+        },
+      ],
+    };
+    await callPut(DID, body);
+    await callPut(DID, body);
+
+    const keys = (suffix: string) =>
+      vi
+        .mocked(putRecord)
+        .mock.calls.filter(
+          ([, c, r]) => String(c).endsWith(suffix) && r !== 'occ1',
+        )
+        .map(([, , r]) => r);
+    expect(keys('.occurrence').length).toBeGreaterThan(1);
+    expect(new Set(keys('.occurrence')).size).toBe(1);
+    expect(keys('.media')).toHaveLength(2);
+    expect(new Set(keys('.media')).size).toBe(1);
+  });
+
+  test('a new occurrence can carry photos', async () => {
+    await callPut(DID, {
+      ...basePutBody,
+      occurrences: [
+        baseOcc,
+        {
+          surveyTargetUri: TARGET_URI,
+          organismQuantity: '1',
+          media: [{ localId: 'new', image }],
+        },
+      ],
+    });
+    const created = vi
+      .mocked(putRecord)
+      .mock.calls.filter(
+        ([, c, r]) => String(c).endsWith('.occurrence') && r !== 'occ1',
+      );
+    expect(created).toHaveLength(1);
+    expect((created[0][3] as { media: unknown[] }).media).toHaveLength(1);
+  });
+
+  test('deleting an occurrence also deletes its media, after the occurrence', async () => {
+    await callPut(DID, {
+      ...basePutBody,
+      occurrences: [],
+      deletedOccurrenceUris: [OCC_URI],
+    });
+    expect(vi.mocked(deleteRecord).mock.calls.map(([u]) => u)).toEqual([
+      OCC_URI,
+      MEDIA_URI,
+    ]);
+  });
+
+  test('never deletes media in another repo', async () => {
+    const foreign = {
+      uri: 'at://did:other/bio.lexicons.temp.v0-1.media/x',
+      cid: FAKE_CID,
+    };
+    vi.mocked(getSurveyDetailByHandleAndRkey).mockResolvedValue({
+      ...SURVEY_WITH_MEDIA,
+      occurrences: [
+        {
+          ...SURVEY_WITH_MEDIA.occurrences[0],
+          record: {
+            ...SURVEY_WITH_MEDIA.occurrences[0].record,
+            media: [foreign],
+          },
+        },
+      ],
+    } as never);
+    await callPut(DID, {
+      ...basePutBody,
+      occurrences: [],
+      deletedOccurrenceUris: [OCC_URI],
+    });
+    expect(vi.mocked(deleteRecord).mock.calls.map(([u]) => u)).toEqual([
+      OCC_URI,
+    ]);
+  });
+
+  test('deleting a survey with its occurrences deletes their media', async () => {
+    vi.mocked(getOccurrencesForSurveys).mockResolvedValue([
+      { at_uri: OCC_URI },
+    ] as never);
+    vi.mocked(deleteOccurrencesBySurveyUri).mockResolvedValue([
+      { at_uri: OCC_URI },
+    ] as never);
+    await callDelete(DID);
+    expect(vi.mocked(deleteRecord).mock.calls.map(([u]) => u)).toContain(
+      MEDIA_URI,
+    );
+  });
+
+  test('deleting a survey but keeping occurrences keeps their media', async () => {
+    vi.mocked(getOccurrencesForSurveys).mockResolvedValue([
+      { at_uri: OCC_URI },
+    ] as never);
+    await callDelete(DID, 'deleteOccurrences=false');
+    expect(vi.mocked(deleteRecord).mock.calls.map(([u]) => u)).not.toContain(
+      MEDIA_URI,
+    );
+  });
+});

@@ -26,4 +26,6 @@ COPY scripts/migrate.ts ./scripts/migrate.ts
 COPY scripts/backfill-surveys.ts ./scripts/backfill-surveys.ts
 COPY migrations ./migrations
 ENV NODE_ENV=production
+# adapter-node defaults to 512K. Blob uploads go up to 10 MB plus overhead.
+ENV BODY_SIZE_LIMIT=11M
 CMD ["node", "build/index.js"]

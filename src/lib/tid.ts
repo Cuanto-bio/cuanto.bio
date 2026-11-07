@@ -49,3 +49,16 @@ export function deterministicTid(seed: string): string {
   }
   return encodeTid(hash & TID_MASK);
 }
+
+// The record key of an occurrence a survey save writes for a target. The client
+// computes it too, to delete an occurrence a failed save may have written
+// before the form stopped sending it. With no client id it is the target's one
+// occurrence from when the survey was first posted.
+export function occurrenceRkey(
+  surveyRkey: string,
+  surveyTargetUri: string,
+  localId?: string,
+): string {
+  const seed = `${surveyRkey}/${surveyTargetUri}`;
+  return deterministicTid(localId ? `${seed}/${localId}` : seed);
+}

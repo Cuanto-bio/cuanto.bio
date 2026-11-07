@@ -328,6 +328,17 @@ describe('surveyRowToSurveyCsvLine', () => {
     expect(fields[SURVEY_COLUMNS.indexOf('samplingEffortUnit')]).toBe('');
   });
 
+  it("tells consumers to sum a target's occurrences", () => {
+    const line = surveyRowToSurveyCsvLine(baseRow);
+    const fields = line.trimEnd().split(',');
+    expect(fields).toHaveLength(SURVEY_COLUMNS.length);
+    expect(
+      fields[
+        SURVEY_COLUMNS.indexOf('isLeastSpecificTargetCategoryQuantityInclusive')
+      ],
+    ).toBe('false');
+  });
+
   it('sets isAbsenceReported to true', () => {
     const line = surveyRowToSurveyCsvLine(baseRow);
     const fields = line.trimEnd().split(',');

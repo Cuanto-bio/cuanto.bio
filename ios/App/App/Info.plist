@@ -37,6 +37,8 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Cuanto lets you photograph the organisms you count in a survey.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Cuanto records a GPS track of your survey route, including while your screen is locked, so the track matches where you actually walked.</string>
 	<key>UIBackgroundModes</key>

@@ -100,6 +100,7 @@ export const SURVEY_COLUMNS = [
   'samplingEffortValue',
   'samplingEffortUnit',
   'isAbsenceReported',
+  'isLeastSpecificTargetCategoryQuantityInclusive',
 ] as const;
 
 export const PROTOCOL_COLUMNS = [
@@ -246,6 +247,10 @@ export function surveyRowToSurveyCsvLine(row: SurveyExportRow): string {
     personHours != null ? +personHours.toFixed(4) : '',
     personHours != null ? 'personHours' : '',
     'true', // isAbsenceReported — we always synthesize absence rows for survey targets
+    // A target's occurrences are always disjoint (a documented subset plus the
+    // undocumented remainder), so consumers must sum them, never read them as a
+    // whole plus a part.
+    'false', // isLeastSpecificTargetCategoryQuantityInclusive
   ];
   return `${fields.map(csvEscape).join(',')}\n`;
 }

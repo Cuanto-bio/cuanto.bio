@@ -434,6 +434,7 @@ export async function sessionCookie(did: string) {
 
 export async function teardownDid(sql: Sql, did: string): Promise<void> {
   await sql`DELETE FROM app_tokens WHERE did = ${did}`;
+  await sql`DELETE FROM media WHERE did = ${did}`;
   await sql`DELETE FROM remarks WHERE did = ${did}`;
   await sql`DELETE FROM identifications WHERE did = ${did}`;
   await sql`DELETE FROM occurrences WHERE did = ${did}`;

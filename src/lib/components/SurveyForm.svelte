@@ -1,6 +1,9 @@
 <script lang="ts">
+import Camera from '@lucide/svelte/icons/camera';
 import ChevronsUpDown from '@lucide/svelte/icons/chevrons-up-down';
 import MessageSquareText from '@lucide/svelte/icons/message-square-text';
+import Plus from '@lucide/svelte/icons/plus';
+import Trash2 from '@lucide/svelte/icons/trash-2';
 import { onMount, tick } from 'svelte';
 import { toast } from 'svelte-sonner';
 import { beforeNavigate, goto, replaceState } from '$app/navigation';
@@ -8,6 +11,7 @@ import { signInHref } from '$lib/auth/signin';
 import * as Alert from '$lib/components/alert';
 import Button from '$lib/components/Button.svelte';
 import LocationPicker from '$lib/components/LocationPicker.svelte';
+import PhotoThumb from '$lib/components/PhotoThumb.svelte';
 import SurveyLocationEditor, {
   type LocationEditPayload,
   type TrackChange,
@@ -46,13 +50,22 @@ import {
   REMARK_LICENSES,
 } from '$lib/licenses';
 import {
+  ALT_MAX_BYTES,
+  MEDIA_MAX_BYTES,
+  MEDIA_MIME_TYPES,
+  sniffImageType,
+} from '$lib/media';
+import {
   type CachedProtocol,
+  deletePendingPhoto,
+  deletePendingPhotos,
   deletePendingSurvey,
   deletePendingSurveyByRkey,
   flushDraftWal,
   type PendingSurvey,
   type Survey,
   saveGpsTrack,
+  savePendingPhoto,
   savePendingSurvey,
   type Target,
   type TaxonScope,
@@ -65,6 +78,7 @@ import {
   authIssueFromError,
   pdsAuthErrorFromResponse,
   uploadGpxBlob,
+  uploadOccurrencePhotos,
   uploadPendingSurvey,
 } from '$lib/offline/upload';
 import { LOCATION_COMBOBOX_THRESHOLD } from '$lib/places';
@@ -87,11 +101,47 @@ import {
   validateSurveyorCount,
 } from '$lib/surveys';
 import {
+  canDocument,
+  type DocumentedOccurrence,
+  type DocumentPhoto,
+  documentIndividuals,
+  MAX_PHOTOS_PER_OCCURRENCE,
+  occurrencePhotos,
+  parseQuantity,
+  removeDocumented,
+  splitTargetOccurrences,
+  type TargetOccurrences,
+  targetTotal,
+} from '$lib/targetOccurrences';
+import {
   createTargetFilter,
   targetLabel,
   targetTaxonID,
 } from '$lib/targets.svelte';
-import { generateTid } from '$lib/tid';
+import { generateTid, occurrenceRkey } from '$lib/tid';
+
+// An occurrence a target will have: the remainder or a documented one.
+type TargetEntry = {
+  atUri?: string;
+  localId?: string;
+  organismQuantity: string;
+  photos: DocumentPhoto[];
+};
+
+// Read locally so it works offline; the server never sees a draft's bytes until
+// they upload. A failure only costs the layout hint.
+async function readAspectRatio(file: File) {
+  try {
+    const bitmap = await createImageBitmap(file);
+    const { width, height } = bitmap;
+    // Holds the whole decoded image (tens of MB for a phone photo) until
+    // closed, which a phone's memory can't spare until GC.
+    bitmap.close();
+    return width > 0 && height > 0 ? { width, height } : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 interface Props {
   protocol: CachedProtocol;
@@ -125,20 +175,31 @@ function toDatetimeLocal(isoString: string | null | undefined): string {
   return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
 }
 
-// Build initial organism quantities from existing survey occurrences (edit).
-// Keyed by protocolTargetUri, the shared canonical target identity the form uses.
-function buildQuantitiesFromSurvey(s: Survey): Record<string, string> {
-  const map: Record<string, string> = {};
+// Splits existing survey occurrences into each target's remainder and documented
+// occurrences (edit). Keyed by protocolTargetUri, the shared canonical target
+// identity the form uses.
+function buildTargetsFromSurvey(s: Survey): Record<string, TargetOccurrences> {
+  const byTarget: Record<string, Parameters<typeof splitTargetOccurrences>[0]> =
+    {};
   for (const occ of s.occurrences) {
-    if (occ.protocolTargetUri && occ.record.organismQuantity) {
-      map[occ.protocolTargetUri] = String(occ.record.organismQuantity);
-    }
+    if (!occ.protocolTargetUri) continue;
+    byTarget[occ.protocolTargetUri] ??= [];
+    byTarget[occ.protocolTargetUri].push({
+      atUri: occ.atUri,
+      organismQuantity: String(occ.record.organismQuantity ?? '0'),
+      photos: occurrencePhotos(occ.record.media, occ.media),
+    });
   }
-  return map;
+  return Object.fromEntries(
+    Object.entries(byTarget).map(([uri, occs]) => [
+      uri,
+      splitTargetOccurrences(occs),
+    ]),
+  );
 }
 
 // Build initial occurrence remarks from existing survey occurrences (edit),
-// keyed like buildQuantitiesFromSurvey. The license comes along, even one we
+// keyed like buildTargetsFromSurvey. The license comes along, even one we
 // do not offer, so an edit that only touches the text keeps it rather than
 // restamping the default; the server accepts a license the remark already has.
 function buildRemarkInputsFromSurvey(s: Survey): Record<string, RemarkInput> {
@@ -167,15 +228,31 @@ function buildIncidentalsFromSurvey(s: Survey): IncidentalOccurrence[] {
     }));
 }
 
-// Maps protocolTargetUri → existing occurrence atUri (edit only)
+// Each target's occurrences as published (edit only)
 // svelte-ignore state_referenced_locally -- intentional: initialize from props
-const existingOccurrenceUris: Record<string, string> = isEdit
+const initialTargets = isEdit ? buildTargetsFromSurvey(sv) : {};
+
+// The occurrence holding each target's remark (edit only). A target has one
+// remark field, however many occurrences it has.
+// svelte-ignore state_referenced_locally -- intentional: initialize from props
+const remarkHolderUris: Record<string, string> = isEdit
   ? Object.fromEntries(
-      (sv.occurrences ?? [])
-        .filter((o) => o.protocolTargetUri)
+      sv.occurrences
+        .filter((o) => o.protocolTargetUri && o.remark)
         .map((o) => [String(o.protocolTargetUri), o.atUri]),
     )
   : {};
+
+// Targets with a count that cannot be split, because another client recorded it
+// as something other than individuals (edit only).
+// svelte-ignore state_referenced_locally -- intentional: initialize from props
+const undocumentableTargets = new Set(
+  isEdit
+    ? sv.occurrences
+        .filter((o) => !canDocument(o.record.organismQuantityType))
+        .map((o) => o.protocolTargetUri)
+    : [],
+);
 
 // Maps incidental localId (= atUri) → atUri (edit only)
 // svelte-ignore state_referenced_locally -- intentional: initialize from props
@@ -304,20 +381,74 @@ let longitude = $state<string | null>(
     : (initialResumeState?.longitude ?? null),
 );
 
+// Each target's remainder: the individuals not documented with a photo. For a
+// target with no photos that is simply its count. See targetOccurrences.ts.
 // svelte-ignore state_referenced_locally -- intentional: initialize from props
 let organismQuantities = $state<Record<string, string>>(
   isEdit
-    ? buildQuantitiesFromSurvey(sv)
+    ? Object.fromEntries(
+        Object.entries(initialTargets)
+          .filter(([, t]) => t.remainder > 0)
+          // As recorded rather than reformatted: saving writes it back, and
+          // "2.50" isn't this form's to turn into "2.5".
+          .map(([uri, t]) => [
+            uri,
+            String(
+              sv.occurrences.find((o) => o.atUri === t.remainderUri)?.record
+                .organismQuantity ?? t.remainder,
+            ),
+          ]),
+      )
     : (() => {
         const m: Record<string, string> = {};
         for (const occ of initialResumeState?.occurrences ?? []) {
-          if (occ.organismQuantity && occ.organismQuantity !== '0') {
+          if (
+            !occ.localId &&
+            occ.organismQuantity &&
+            occ.organismQuantity !== '0'
+          ) {
             m[occ.surveyTargetUri] = occ.organismQuantity;
           }
         }
         return m;
       })(),
 );
+
+// Occurrences split off a target's count and documented with photos, by target.
+// svelte-ignore state_referenced_locally -- intentional: initialize from props
+let documented = $state<Record<string, DocumentedOccurrence[]>>(
+  isEdit
+    ? Object.fromEntries(
+        Object.entries(initialTargets).map(([uri, t]) => [uri, t.documented]),
+      )
+    : (() => {
+        const m: Record<string, DocumentedOccurrence[]> = {};
+        for (const occ of initialResumeState?.occurrences ?? []) {
+          if (!occ.localId) continue;
+          m[occ.surveyTargetUri] ??= [];
+          m[occ.surveyTargetUri].push({
+            localId: occ.localId,
+            organismQuantity: occ.organismQuantity ?? '0',
+            photos: occ.photos ?? [],
+          });
+        }
+        return m;
+      })(),
+);
+
+// The existing occurrence holding each target's remainder (edit only). It moves
+// when documenting absorbs the remainder or undoing that restores it.
+// svelte-ignore state_referenced_locally -- intentional: initialize from props
+let remainderUris = $state<Record<string, string>>(
+  Object.fromEntries(
+    Object.entries(initialTargets)
+      .filter(([, t]) => t.remainderUri)
+      .map(([uri, t]) => [uri, t.remainderUri as string]),
+  ),
+);
+
+// Existing occurrences to delete on save, beyond a remainder taken to zero.
+let removedOccurrenceUris = $state<string[]>([]);
 
 // Per-target remarks (dwc:occurrenceRemarks), keyed by protocolTargetUri like
 // organismQuantities. Each is published as its own remark record. No license
@@ -355,6 +486,12 @@ let pendingSurveyId = $state<number | null>(initialPendingSurveyId ?? null);
 // so a retried upload reuses the same rkey and stays idempotent (#13).
 // svelte-ignore state_referenced_locally -- intentional: initialize from props
 const surveyRkey = initialResumeState?.surveyRkey ?? generateTid();
+// What this survey's unpublished photos are filed under. Editing has no draft
+// row to delete them with, so they are cleared by this key on save or cancel.
+// Prefixed because a survey whose upload failed partway is published and still
+// queued under the same rkey, and clearing an edit must not touch that draft's.
+// svelte-ignore state_referenced_locally -- safe: sv only read in edit mode
+const photoSurveyRkey = isEdit ? `edit:${sv.rkey}` : surveyRkey;
 let navigatingAway = $state(false);
 // null until a PDS write fails on auth: 'expired' means the session is dead,
 // 'permission' means it is live but missing a scope this write needs.
@@ -474,11 +611,30 @@ let sheetOpen = $state(false);
 let selectedTarget = $state<Target | null>(null);
 let editingQuantity = $state('');
 let editingRemark = $state('');
+const editingDocumented = $derived(
+  selectedTarget ? (documented[selectedTarget.atUri] ?? []) : [],
+);
+const editingRemainder = $derived(remainderCount(editingQuantity));
 // A target without a count gets no occurrence, so there is nothing for a
 // remark to describe. The field is disabled rather than letting the surveyor
 // write text that would be silently dropped.
-const editingHasCount = $derived(Number(editingQuantity) > 0);
+const editingHasCount = $derived(
+  editingRemainder > 0 || editingDocumented.length > 0,
+);
 let occurrenceRemarkError = $state<string | null>(null);
+
+// A photo picked and stored, waiting for its count and alt text. `addTo` names
+// the documented occurrence it joins, or null to document new individuals.
+type PendingDocument = {
+  photo: DocumentPhoto;
+  addTo: string | null;
+};
+let pendingDocument = $state<PendingDocument | null>(null);
+let documentCount = $state('1');
+let documentAlt = $state('');
+let photoError = $state<string | null>(null);
+let photoInput = $state<HTMLInputElement | null>(null);
+let photoAddTo: string | null = null;
 let isWide = $state(false);
 let flashingTargets = $state<Record<string, number>>({});
 let flashingIncidentals = $state<Record<string, number>>({});
@@ -541,15 +697,12 @@ const restoredTargetFilter = isEdit
 
 const targetFilter = createTargetFilter(
   () => protocol?.targets ?? [],
-  (t) => {
-    const qty = parseInt(organismQuantities[t.atUri] ?? '0', 10);
-    return !Number.isNaN(qty) && qty > 0;
-  },
+  (t) => targetHasCount(t.atUri),
   { restoredState: restoredTargetFilter },
 );
 
 const nonZeroOccurrences = $derived(
-  Object.values(organismQuantities).filter((q) => q && q !== '0').length,
+  protocol.targets.filter((t) => targetHasCount(t.atUri)).length,
 );
 
 // ─── lifecycle (new mode only) ───────────────────────────────────────────────
@@ -623,9 +776,16 @@ onMount(() => {
   };
 });
 
-// Only register beforeNavigate in new mode
+// Leaving saves a new survey's draft. An edit has no draft to come back to, so
+// the photos it hadn't saved can never be reached again. Saving and cancelling
+// clear them themselves, and a save in progress still needs them: it carries on
+// after the page has changed.
 beforeNavigate(() => {
-  if (isEdit) return;
+  if (isEdit) {
+    if (!navigatingAway && !submitting)
+      void deletePendingPhotos(photoSurveyRkey);
+    return;
+  }
   if (navigatingAway || !startedAt) return;
   autoSave().then(
     () => toast.info('Survey saved. Resume from Surveys'),
@@ -636,16 +796,21 @@ beforeNavigate(() => {
 // ─── auto-save (new mode only) ───────────────────────────────────────────────
 
 function buildNewSurveyPayload(complete: boolean): PendingSurvey {
-  const occurrences = protocol.targets
-    .filter((t) => Number(organismQuantities[t.atUri]) > 0)
-    .map((t) => ({
+  const occurrences = protocol.targets.flatMap((t) => {
+    const entries = targetEntries(t.atUri);
+    const holder = remarkHolder(t.atUri, entries);
+    return entries.map((entry) => ({
       surveyTargetUri: t.atUri,
       taxonID: targetTaxonID(t.record.scope),
-      organismQuantity: organismQuantities[t.atUri],
-      ...(occurrenceRemarks[t.atUri]
+      organismQuantity: entry.organismQuantity,
+      ...(entry.localId
+        ? { localId: entry.localId, photos: entry.photos }
+        : {}),
+      ...(entry === holder && occurrenceRemarks[t.atUri]
         ? { remark: $state.snapshot(occurrenceRemarks[t.atUri]) }
         : {}),
     }));
+  });
   const { eventDate, eventDurationValue } = complete
     ? buildSurveyTiming(
         mode,
@@ -831,6 +996,42 @@ function occurrenceRemarkEdit(
   return { remark: next ? $state.snapshot(next) : null };
 }
 
+// occurrenceRemarkEdit for whichever occurrence should hold the target's remark.
+// When that is not the one already holding it, an unchanged remark still has to
+// be sent, or it would stay behind on an occurrence that may be going away.
+function heldRemarkEdit(targetUri: string, atUri: string | undefined) {
+  const remark = occurrenceRemarks[targetUri];
+  if (atUri === remarkHolderUris[targetUri] || !remark) {
+    return occurrenceRemarkEdit(targetUri);
+  }
+  return { remark: $state.snapshot(remark) };
+}
+
+// The PUT treats media as a tri-state too: omitted preserves it. Only an
+// occurrence whose photos changed sends a list. Compared against its refs, not
+// its hydrated photos, which are missing any media record not yet indexed.
+async function mediaEdit(entry: TargetEntry) {
+  const initial = sv.occurrences
+    .find((o) => o.atUri === entry.atUri)
+    ?.record.media?.map((m) => m.uri);
+  const current = entry.photos.map((p) => p.localId);
+  const unchanged =
+    (initial?.length ?? 0) === current.length &&
+    current.every((id, i) => id === initial?.[i]);
+  if (entry.atUri && unchanged) return {};
+  if (!entry.atUri && current.length === 0) return {};
+  return { media: await uploadOccurrencePhotos(entry.photos) };
+}
+
+// A save writes one record at a time, so one that fails may already have
+// written some new occurrences, and the form never learns which. Each new
+// occurrence gets a client id that keys its record, so a retry overwrites it;
+// a remainder gets one here, kept for as long as the page is open. Ids sent in
+// any attempt are remembered by target, so a later save can delete what an
+// earlier one may have written but the form no longer has.
+const remainderLocalIds: Record<string, string> = {};
+const sentLocalIds = new Map<string, string>();
+
 async function buildEditPayload() {
   const { eventDate, eventDurationValue } = buildSurveyTiming(
     'past',
@@ -869,12 +1070,15 @@ async function buildEditPayload() {
   // Explicit deletions (#24): the server only deletes what we name here, so
   // compute the removals ourselves instead of relying on zero-count / absence.
   // A protocol-target occurrence that existed but is now at zero count:
-  const deletedOccurrenceUris = protocol.targets
-    .map((t) => existingOccurrenceUris[t.atUri])
-    .filter((atUri, i): atUri is string => {
-      const t = protocol.targets[i];
-      return !!atUri && !(Number(organismQuantities[t.atUri]) > 0);
-    });
+  const deletedOccurrenceUris = [
+    ...$state.snapshot(removedOccurrenceUris),
+    ...protocol.targets
+      .map((t) => remainderUris[t.atUri])
+      .filter((atUri, i): atUri is string => {
+        const t = protocol.targets[i];
+        return !!atUri && !(Number(organismQuantities[t.atUri]) > 0);
+      }),
+  ];
   // An existing incidental that is no longer in the list:
   const keptIncidentalUris = new Set(
     incidentals
@@ -884,6 +1088,54 @@ async function buildEditPayload() {
   const deletedIncidentalUris = Object.values(existingIncidentalUris).filter(
     (atUri): atUri is string => !!atUri && !keptIncidentalUris.has(atUri),
   );
+
+  const occurrences = [];
+  // New occurrences in this payload, by client id, with their target.
+  const sending = new Map<string, string>();
+  for (const t of protocol.targets) {
+    const entries = targetEntries(t.atUri);
+    if (entries.length === 0) {
+      occurrences.push({
+        atUri: remainderUris[t.atUri],
+        surveyTargetUri: t.atUri,
+        taxonID: targetTaxonID(t.record.scope),
+        organismQuantity: '0',
+        ...occurrenceRemarkEdit(t.atUri),
+      });
+      continue;
+    }
+    const holder = remarkHolder(t.atUri, entries);
+    for (const entry of entries) {
+      // Keeps a new occurrence's record key stable if this save is retried.
+      if (!entry.atUri && !entry.localId) {
+        remainderLocalIds[t.atUri] ??= crypto.randomUUID();
+      }
+      const localId = entry.atUri
+        ? undefined
+        : (entry.localId ?? remainderLocalIds[t.atUri]);
+      if (localId) sending.set(localId, t.atUri);
+      occurrences.push({
+        atUri: entry.atUri,
+        localId,
+        surveyTargetUri: t.atUri,
+        taxonID: targetTaxonID(t.record.scope),
+        organismQuantity: entry.organismQuantity,
+        ...(entry === holder ? heldRemarkEdit(t.atUri, entry.atUri) : {}),
+        ...(await mediaEdit(entry)),
+      });
+    }
+  }
+
+  for (const [localId, targetUri] of sentLocalIds) {
+    if (sending.has(localId)) continue;
+    const rkey = occurrenceRkey(sv.rkey, targetUri, localId);
+    deletedOccurrenceUris.push(
+      `at://${sv.did}/bio.lexicons.temp.v0-1.occurrence/${rkey}`,
+    );
+  }
+  for (const [localId, targetUri] of sending) {
+    sentLocalIds.set(localId, targetUri);
+  }
 
   return {
     eventDate,
@@ -895,13 +1147,7 @@ async function buildEditPayload() {
     gpsBbox: bboxOut,
     ...(track !== undefined ? { track } : {}),
     ...eventRemarkEdit(),
-    occurrences: protocol.targets.map((t) => ({
-      atUri: existingOccurrenceUris[t.atUri],
-      surveyTargetUri: t.atUri,
-      taxonID: targetTaxonID(t.record.scope),
-      organismQuantity: organismQuantities[t.atUri] || '0',
-      ...occurrenceRemarkEdit(t.atUri),
-    })),
+    occurrences,
     incidentals: incidentals.map((inc) => ({
       ...inc,
       atUri: existingIncidentalUris[inc.localId],
@@ -976,6 +1222,7 @@ async function finish() {
           new Error(body.message ?? `Error ${res.status}`)
         );
       }
+      await deletePendingPhotos(photoSurveyRkey);
       navigatingAway = true;
       await goto(`/app/surveys/${sv.handle}/${sv.rkey}?updated=1`);
     } catch (err) {
@@ -1039,6 +1286,7 @@ async function confirmCancel() {
   track?.stop();
   if (isEdit) {
     navigatingAway = true;
+    await deletePendingPhotos(photoSurveyRkey);
     await goto(`/app/surveys/${sv.handle}/${sv.rkey}`);
     return;
   }
@@ -1191,12 +1439,220 @@ function increment(uri: string) {
   organismQuantities[uri] = String(Number.isNaN(current) ? 1 : current + 1);
 }
 
+function remainderCount(quantity: string | undefined): number {
+  return Math.max(parseQuantity(quantity), 0);
+}
+
+function targetState(uri: string, remainder?: number): TargetOccurrences {
+  return {
+    remainder: remainder ?? remainderCount(organismQuantities[uri]),
+    remainderUri: remainderUris[uri],
+    documented: $state.snapshot(documented[uri] ?? []),
+  };
+}
+
+// The target's count: what the row shows, and whether it counts at all.
+function targetQuantity(uri: string): string | undefined {
+  if (!documented[uri]?.length) return organismQuantities[uri];
+  return String(targetTotal(targetState(uri)));
+}
+
+function targetHasCount(uri: string): boolean {
+  return parseQuantity(targetQuantity(uri)) > 0;
+}
+
+// One entry per occurrence the target will have: the remainder, if any, then
+// each documented occurrence.
+function targetEntries(uri: string): TargetEntry[] {
+  const remainder = organismQuantities[uri];
+  return [
+    ...(Number(remainder) > 0
+      ? [
+          {
+            atUri: remainderUris[uri],
+            organismQuantity: remainder,
+            photos: [],
+          },
+        ]
+      : []),
+    ...$state.snapshot(documented[uri] ?? []),
+  ];
+}
+
+// A target has one remark, which belongs on one of its occurrences: the one
+// already holding it, or else the first. Carved occurrences carry photo and
+// count only, so that is the remainder while there is one.
+function remarkHolder(uri: string, entries: TargetEntry[]) {
+  return (
+    entries.find((e) => e.atUri && e.atUri === remarkHolderUris[uri]) ??
+    entries[0]
+  );
+}
+
+function discardPendingDocument() {
+  if (pendingDocument) void deletePendingPhoto(pendingDocument.photo.localId);
+  pendingDocument = null;
+}
+
+// A picked photo takes over the sheet, so closing it backs out of the photo
+// rather than leaving the target behind with the photo still waiting.
+function setSheetOpen(open: boolean) {
+  if (!open && pendingDocument) {
+    discardPendingDocument();
+    photoError = null;
+    return;
+  }
+  sheetOpen = open;
+}
+
 function openTargetSheet(target: Target) {
+  discardPendingDocument();
   selectedTarget = target;
   editingQuantity = organismQuantities[target.atUri] ?? '';
   editingRemark = occurrenceRemarks[target.atUri]?.body ?? '';
   occurrenceRemarkError = null;
+  photoError = null;
   sheetOpen = true;
+}
+
+// Photos change the target right away rather than on Done. The bytes are
+// already stored, and leaving a closed sheet with half an edit would strand them.
+function applyTargetState(uri: string, next: TargetOccurrences) {
+  if (next.remainder > 0) {
+    organismQuantities[uri] = String(next.remainder);
+  } else {
+    delete organismQuantities[uri];
+  }
+  if (next.remainderUri) {
+    remainderUris[uri] = next.remainderUri;
+  } else {
+    delete remainderUris[uri];
+  }
+  documented[uri] = next.documented;
+  editingQuantity = next.remainder > 0 ? String(next.remainder) : '';
+  if (!isEdit) void autoSave();
+}
+
+function pickPhoto(addTo: string | null) {
+  photoAddTo = addTo;
+  photoError = null;
+  photoInput?.click();
+}
+
+async function onPhotoPicked() {
+  const file = photoInput?.files?.[0];
+  const target = selectedTarget;
+  const addTo = photoAddTo;
+  if (!file || !target) return;
+  // Clear it so picking the same file again still fires a change event.
+  if (photoInput) photoInput.value = '';
+  if (!MEDIA_MIME_TYPES.includes(file.type)) {
+    photoError = 'Photos must be JPEG, PNG or WebP.';
+    return;
+  }
+  if (file.size > MEDIA_MAX_BYTES) {
+    photoError = 'Photos can be at most 10 MB.';
+    return;
+  }
+  const localId = crypto.randomUUID();
+  let mimeType: string | null;
+  try {
+    const bytes = await file.arrayBuffer();
+    // file.type comes from the extension, and the server refuses a body that
+    // doesn't match what it's sent as. Caught later than this, that refusal
+    // would hold the whole survey in the queue on every retry.
+    mimeType = sniffImageType(new Uint8Array(bytes));
+    if (!mimeType) {
+      photoError = 'Photos must be JPEG, PNG or WebP.';
+      return;
+    }
+    await savePendingPhoto({
+      localId,
+      surveyRkey: photoSurveyRkey,
+      bytes,
+      mimeType,
+      createdAt: Date.now(),
+    });
+  } catch {
+    photoError = 'Could not save this photo on your device.';
+    return;
+  }
+  const aspectRatio = await readAspectRatio(file);
+  // Reading a large photo takes long enough to close the sheet, or open another
+  // target's, and the photo belongs to neither.
+  if (!sheetOpen || selectedTarget !== target) {
+    void deletePendingPhoto(localId);
+    return;
+  }
+  discardPendingDocument();
+  pendingDocument = {
+    photo: {
+      localId,
+      mimeType,
+      ...(aspectRatio ? { aspectRatio } : {}),
+    },
+    addTo,
+  };
+  documentCount = '1';
+  documentAlt = '';
+}
+
+function confirmPendingDocument() {
+  if (!pendingDocument || !selectedTarget) return;
+  const uri = selectedTarget.atUri;
+  const alt = documentAlt.trim();
+  const { addTo } = pendingDocument;
+  // The input's maxlength counts characters; the lexicon's limit is in UTF-8
+  // bytes, and a queued survey the API rejects for it would never upload.
+  if (remarkByteLength(alt) > ALT_MAX_BYTES) {
+    photoError = 'That description is too long. Please shorten it.';
+    return;
+  }
+  photoError = null;
+  const photo: DocumentPhoto = {
+    ...$state.snapshot(pendingDocument.photo),
+    ...(alt ? { alt } : {}),
+  };
+  const state = targetState(uri, editingRemainder);
+  pendingDocument = null;
+  if (addTo) {
+    applyTargetState(uri, {
+      ...state,
+      documented: state.documented.map((d) =>
+        d.localId === addTo ? { ...d, photos: [...d.photos, photo] } : d,
+      ),
+    });
+    return;
+  }
+  applyTargetState(
+    uri,
+    documentIndividuals(
+      state,
+      parseInt(documentCount, 10),
+      photo,
+      crypto.randomUUID(),
+    ),
+  );
+}
+
+function removeDocumentedOccurrence(occurrence: DocumentedOccurrence) {
+  if (!selectedTarget) return;
+  // A photo waiting to join this occurrence has nothing left to join.
+  if (pendingDocument?.addTo === occurrence.localId) discardPendingDocument();
+  const uri = selectedTarget.atUri;
+  const { state, deletedUri } = removeDocumented(
+    targetState(uri, editingRemainder),
+    occurrence.localId,
+  );
+  if (deletedUri) removedOccurrenceUris.push(deletedUri);
+  deleteUnpublishedPhotos(occurrence);
+  applyTargetState(uri, state);
+}
+
+function deleteUnpublishedPhotos(occurrence: DocumentedOccurrence) {
+  for (const photo of occurrence.photos) {
+    if (!photo.ref) void deletePendingPhoto(photo.localId);
+  }
 }
 
 function saveSheet() {
@@ -1228,6 +1684,12 @@ function saveSheet() {
 // without one, so it goes too.
 function resetTarget() {
   if (!selectedTarget) return;
+  discardPendingDocument();
+  for (const occurrence of editingDocumented) {
+    if (occurrence.atUri) removedOccurrenceUris.push(occurrence.atUri);
+    deleteUnpublishedPhotos(occurrence);
+  }
+  delete documented[selectedTarget.atUri];
   delete organismQuantities[selectedTarget.atUri];
   delete occurrenceRemarks[selectedTarget.atUri];
   editingQuantity = '';
@@ -1667,7 +2129,7 @@ function displayCount(qty: undefined | string | number) {
               {groupIndex === targetFilter.groups.length - 1 ? 'mb-6' : 'mb-2'}"
           >
             {#each group.targets as target (target.atUri)}
-              {@const qty = organismQuantities[target.atUri]}
+              {@const qty = targetQuantity(target.atUri)}
               {@const hasCount = qty !== undefined && qty !== '' && qty !== '0'}
               {@const first = target.record.scope[0]}
               <li use:liFlash={flashingTargets[target.atUri] ?? 0} class="flex items-center p-2">
@@ -1690,6 +2152,12 @@ function displayCount(qty: undefined | string | number) {
                       class="text-muted-foreground size-4 shrink-0"
                       role="img"
                       aria-label="Has remarks"
+                    />
+                  {/if}{#if documented[target.atUri]?.length}<!--
+                  --><Camera
+                      class="text-muted-foreground size-4 shrink-0"
+                      role="img"
+                      aria-label="Has photos"
                     />
                   {/if}
                 </button>
@@ -1878,9 +2346,69 @@ function displayCount(qty: undefined | string | number) {
 </main>
 
 {#snippet occurrenceForm()}
+  {#if selectedTarget && !undocumentableTargets.has(selectedTarget.atUri)}
+    <input
+      bind:this={photoInput}
+      type="file"
+      accept={MEDIA_MIME_TYPES.join(',')}
+      class="hidden"
+      data-testid="photo-input"
+      aria-label="Choose a photo"
+      onchange={onPhotoPicked}
+    />
+  {/if}
+  {#if pendingDocument}
+    {@render photoStep(pendingDocument)}
+  {:else}
+    {@render targetStep()}
+  {/if}
+{/snippet}
+
+<!-- A picked photo gets the whole sheet, so its buttons are the only ones on offer. -->
+{#snippet photoStep(pending: PendingDocument)}
+  <div class="flex flex-col gap-4">
+    <PhotoThumb photo={pending.photo} class="h-40 w-40" />
+    {#if !pending.addTo}
+      <div class="flex flex-col gap-2">
+        <Label for="document-count">How many individuals does it show?</Label>
+        <Input
+          id="document-count"
+          type="number"
+          min="1"
+          max={editingRemainder > 0 ? editingRemainder : undefined}
+          bind:value={
+            () => documentCount,
+            (newVal) => documentCount = newVal == null ? '' : String(newVal)
+          }
+        />
+      </div>
+    {/if}
+    <div class="flex flex-col gap-2">
+      <Label for="document-alt">
+        Description
+        <span class="text-muted-foreground font-normal">(optional)</span>
+      </Label>
+      <Input id="document-alt" maxlength={1000} bind:value={documentAlt} />
+      <p class="text-muted-foreground text-xs">Published under CC-BY 4.0.</p>
+    </div>
+    {#if photoError}
+      <p class="text-destructive text-sm">{photoError}</p>
+    {/if}
+    <div class="flex gap-2">
+      <Button variant="outline" class="flex-1" onclick={discardPendingDocument}>
+        Discard
+      </Button>
+      <Button class="flex-1" onclick={confirmPendingDocument}>Add photo</Button>
+    </div>
+  </div>
+{/snippet}
+
+{#snippet targetStep()}
   <div class="flex flex-col gap-4">
     <div class="flex flex-col gap-2">
-      <Label for="organism-qty">Organism quantity</Label>
+      <Label for="organism-qty">
+        {editingDocumented.length > 0 ? 'Individuals without media' : 'Organism quantity'}
+      </Label>
       <Input
         id="organism-qty"
         type="number"
@@ -1897,7 +2425,58 @@ function displayCount(qty: undefined | string | number) {
           }
         }}
       />
+      {#if editingDocumented.length > 0}
+        <p class="text-muted-foreground flex items-center gap-1 text-sm" data-testid="target-total">
+          {editingRemainder} +
+          <Camera class="size-4" role="img" aria-label="documented" />
+          {targetTotal({ remainder: 0, documented: editingDocumented })}
+          = {targetTotal({ remainder: editingRemainder, documented: editingDocumented })}
+        </p>
+      {/if}
     </div>
+    {#if selectedTarget && !undocumentableTargets.has(selectedTarget.atUri)}
+      <div class="flex flex-col gap-2" data-testid="target-photos">
+        <Label>
+          Photos
+          <span class="text-muted-foreground font-normal">(optional)</span>
+        </Label>
+        {#each editingDocumented as occurrence (occurrence.localId)}
+          <div class="flex items-center gap-2" data-testid="documented-occurrence">
+            <div class="flex flex-1 flex-wrap items-center gap-1">
+              {#each occurrence.photos as photo (photo.localId)}
+                <PhotoThumb {photo} />
+              {/each}
+              <span class="ml-1 font-mono text-sm font-semibold">
+                {occurrence.organismQuantity}
+              </span>
+            </div>
+            {#if occurrence.photos.length < MAX_PHOTOS_PER_OCCURRENCE}
+              <Button
+                variant="ghost"
+                aria-label="Add another photo of these individuals"
+                onclick={() => pickPhoto(occurrence.localId)}
+              >
+                <Plus />
+              </Button>
+            {/if}
+            <Button
+              variant="ghost"
+              aria-label="Remove photos and return these individuals to the count"
+              onclick={() => removeDocumentedOccurrence(occurrence)}
+            >
+              <Trash2 />
+            </Button>
+          </div>
+        {/each}
+        <Button variant="outline" onclick={() => pickPhoto(null)}>
+          <Camera />
+          Add photo
+        </Button>
+        {#if photoError}
+          <p class="text-destructive text-sm">{photoError}</p>
+        {/if}
+      </div>
+    {/if}
     <div class="flex flex-col gap-2">
       <Label for="occurrence-remark">
         Remarks
@@ -2066,7 +2645,7 @@ function displayCount(qty: undefined | string | number) {
 </AlertDialog.Root>
 
 {#if isWide}
-  <Dialog.Root bind:open={sheetOpen}>
+  <Dialog.Root bind:open={() => sheetOpen, setSheetOpen}>
     <Dialog.Content>
       <Dialog.Header>
         <Dialog.Title>
@@ -2083,19 +2662,23 @@ function displayCount(qty: undefined | string | number) {
             Details
           {/if}
         </Dialog.Title>
-        <Dialog.Description>Edit occurrence details</Dialog.Description>
+        <Dialog.Description>
+          {pendingDocument ? 'Add a photo' : 'Edit occurrence details'}
+        </Dialog.Description>
       </Dialog.Header>
       {@render occurrenceForm()}
     </Dialog.Content>
   </Dialog.Root>
 {:else}
-  <Sheet.Root bind:open={sheetOpen}>
+  <Sheet.Root bind:open={() => sheetOpen, setSheetOpen}>
     <Sheet.Content side="bottom">
       <Sheet.Header>
         <Sheet.Title>
           {selectedTarget ? targetLabel(selectedTarget.record.scope) : 'Details'}
         </Sheet.Title>
-        <Sheet.Description>Edit occurrence details</Sheet.Description>
+        <Sheet.Description>
+          {pendingDocument ? 'Add a photo' : 'Edit occurrence details'}
+        </Sheet.Description>
       </Sheet.Header>
       <div class="px-6 pb-6">
         {@render occurrenceForm()}
