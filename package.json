@@ -83,6 +83,7 @@
     "@atproto/common-web": "^0.4.20",
     "@atproto/identity": "^0.4.12",
     "@atproto/lex": "^0.3.6",
+    "@atproto/lex-cbor": "^0.1.6",
     "@atproto/lexicon": "^0.6.2",
     "@atproto/oauth-client-node": "^0.3.17",
     "@atproto/syntax": "^0.7.4",

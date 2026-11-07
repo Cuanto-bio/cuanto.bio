@@ -11,6 +11,7 @@ import sql from '$lib/server/db';
 import logger from '$lib/server/logger';
 import { getClient, isScopeSufficient } from './auth.js';
 import { fetchWithRetry } from './fetch-with-retry';
+import { recordCid } from './record-cid';
 
 export { parseAtUri };
 
@@ -396,6 +397,84 @@ export async function putRecord(
     );
     if (!resp.ok) throw new Error(await resp.text());
     return resp.json() as Promise<{ uri: string; cid: string }>;
+  });
+}
+
+/**
+ * The most writes the reference PDS accepts in one applyWrites call.
+ */
+export const MAX_WRITES_PER_CALL = 200;
+
+/**
+ * One write in an applyWrites batch. Unlike putRecord, a batch has no upsert:
+ * a create fails on a record that exists, and an update or delete on one that
+ * does not, and either failure fails the whole batch.
+ */
+export type RepoWrite =
+  | {
+      action: 'create' | 'update';
+      collection: string;
+      rkey: string;
+      record: unknown;
+    }
+  | { action: 'delete'; collection: string; rkey: string };
+
+/** A write's result: the record's URI and CID, or nothing for a delete. */
+export type RepoWriteResult = { uri?: string; cid?: string };
+
+/**
+ * Applies `writes` to the repo in one commit, so either all of them land or
+ * none do. Results come back in the order of `writes`.
+ *
+ * When PDS_MOCK=true, returns the expected AT-URI and the record's real CID
+ * without making any HTTP call.
+ */
+export async function applyWrites(
+  did: string,
+  writes: RepoWrite[],
+): Promise<RepoWriteResult[]> {
+  if (writes.length > MAX_WRITES_PER_CALL) {
+    throw new Error(
+      `applyWrites takes at most ${MAX_WRITES_PER_CALL} writes, got ${writes.length}`,
+    );
+  }
+
+  if (process.env.PDS_MOCK === 'true') {
+    return Promise.all(
+      writes.map(async (w) =>
+        w.action === 'delete'
+          ? {}
+          : {
+              uri: `at://${did}/${w.collection}/${w.rkey}`,
+              cid: await recordCid(w.collection, w.record),
+            },
+      ),
+    );
+  }
+
+  return withSessionErrorHandling(did, async () => {
+    const session = await (await getClient()).restore(did);
+    const resp = await session.fetchHandler(
+      '/xrpc/com.atproto.repo.applyWrites',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          repo: did,
+          writes: writes.map((w) => ({
+            $type: `com.atproto.repo.applyWrites#${w.action}`,
+            collection: w.collection,
+            rkey: w.rkey,
+            ...(w.action === 'delete' ? {} : { value: w.record }),
+          })),
+        }),
+      },
+    );
+    if (!resp.ok) throw new Error(await resp.text());
+    const body = (await resp.json()) as { results?: RepoWriteResult[] };
+    return (body.results ?? []).map(({ uri, cid }) =>
+      uri && cid ? { uri, cid } : {},
+    );
   });
 }
 

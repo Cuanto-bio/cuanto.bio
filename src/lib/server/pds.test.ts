@@ -37,6 +37,7 @@ vi.mock('node:dns/promises', () => ({
 import sql from '$lib/server/db';
 import { getClient, isScopeSufficient } from './auth';
 import {
+  applyWrites,
   createRecord,
   fetchAtRecord,
   fetchAvatarUrl,
@@ -160,6 +161,132 @@ describe('withSessionErrorHandling scope check (via createRecord)', () => {
 
     expect(result).toEqual({ uri: 'at://x/bio.cuanto.survey/z', cid: 'bafy' });
     expect(fetchHandler).toHaveBeenCalledOnce();
+  });
+});
+
+describe('applyWrites', () => {
+  const did = 'did:plc:test';
+  const restore = vi.fn();
+  const fetchHandler = vi.fn();
+  const remark = { subject: 'at://x', dwcTerm: 'eventRemarks', body: 'b' };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    delete process.env.PDS_MOCK;
+    mockGetClient.mockResolvedValue({ restore });
+    restore.mockResolvedValue({ fetchHandler });
+    mockSql.mockResolvedValue([{ scope: 'atproto' }]);
+    mockIsScopeSufficient.mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    delete process.env.PDS_MOCK;
+  });
+
+  test('sends every write in one com.atproto.repo.applyWrites call', async () => {
+    fetchHandler.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          commit: { cid: 'bafycommit', rev: 'r' },
+          results: [
+            {
+              $type: 'com.atproto.repo.applyWrites#createResult',
+              uri: `at://${did}/c.one/a`,
+              cid: 'bafyone',
+            },
+            {
+              $type: 'com.atproto.repo.applyWrites#updateResult',
+              uri: `at://${did}/c.two/b`,
+              cid: 'bafytwo',
+            },
+            { $type: 'com.atproto.repo.applyWrites#deleteResult' },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const results = await applyWrites(did, [
+      { action: 'create', collection: 'c.one', rkey: 'a', record: remark },
+      { action: 'update', collection: 'c.two', rkey: 'b', record: remark },
+      { action: 'delete', collection: 'c.three', rkey: 'c' },
+    ]);
+
+    expect(fetchHandler).toHaveBeenCalledOnce();
+    const [path, init] = fetchHandler.mock.calls[0];
+    expect(path).toBe('/xrpc/com.atproto.repo.applyWrites');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({
+      repo: did,
+      writes: [
+        {
+          $type: 'com.atproto.repo.applyWrites#create',
+          collection: 'c.one',
+          rkey: 'a',
+          value: remark,
+        },
+        {
+          $type: 'com.atproto.repo.applyWrites#update',
+          collection: 'c.two',
+          rkey: 'b',
+          value: remark,
+        },
+        {
+          $type: 'com.atproto.repo.applyWrites#delete',
+          collection: 'c.three',
+          rkey: 'c',
+        },
+      ],
+    });
+    expect(results).toEqual([
+      { uri: `at://${did}/c.one/a`, cid: 'bafyone' },
+      { uri: `at://${did}/c.two/b`, cid: 'bafytwo' },
+      {},
+    ]);
+  });
+
+  test('throws with the PDS error body when the call fails', async () => {
+    fetchHandler.mockResolvedValue(
+      new Response('{"error":"InternalServerError"}', { status: 500 }),
+    );
+    await expect(
+      applyWrites(did, [{ action: 'delete', collection: 'c', rkey: 'a' }]),
+    ).rejects.toThrow('InternalServerError');
+  });
+
+  test('turns a dead session into PdsSessionExpiredError', async () => {
+    fetchHandler.mockRejectedValue(
+      new Error('OAuth "invalid_grant" error: refresh token revoked'),
+    );
+    await expect(
+      applyWrites(did, [{ action: 'delete', collection: 'c', rkey: 'a' }]),
+    ).rejects.toBeInstanceOf(PdsSessionExpiredError);
+  });
+
+  test('refuses more writes than a PDS accepts in one call', async () => {
+    const writes = Array.from({ length: 201 }, (_, i) => ({
+      action: 'delete' as const,
+      collection: 'c',
+      rkey: `k${i}`,
+    }));
+    await expect(applyWrites(did, writes)).rejects.toThrow('200');
+    expect(fetchHandler).not.toHaveBeenCalled();
+  });
+
+  test('with PDS_MOCK, returns each record its own URI and real CID without calling the PDS', async () => {
+    process.env.PDS_MOCK = 'true';
+    const results = await applyWrites(did, [
+      { action: 'create', collection: 'c.one', rkey: 'a', record: remark },
+      { action: 'delete', collection: 'c.two', rkey: 'b' },
+    ]);
+    expect(fetchHandler).not.toHaveBeenCalled();
+    expect(results).toEqual([
+      {
+        uri: `at://${did}/c.one/a`,
+        cid: expect.stringMatching(/^bafyrei/),
+      },
+      {},
+    ]);
   });
 });
 

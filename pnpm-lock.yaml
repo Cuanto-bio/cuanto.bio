@@ -24,6 +24,9 @@ importers:
       '@atproto/lex':
         specifier: ^0.3.6
         version: 0.3.6
+      '@atproto/lex-cbor':
+        specifier: ^0.1.6
+        version: 0.1.6
       '@atproto/lexicon':
         specifier: ^0.6.2
         version: 0.6.2
