@@ -4,8 +4,7 @@
 // base32-sortable characters. We generate them client-side so that a survey
 // write carries a stable record key: if the client times out after the server
 // already created the record and then retries, the retry reuses the same key
-// and `putRecord` overwrites identical content instead of creating a duplicate
-// (issue #13).
+// and lands on the existing record instead of creating a duplicate (issue #13).
 
 import { TID } from '@atproto/common-web';
 

@@ -1,14 +1,13 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
-vi.mock('$lib/server/pds', () => {
-  class PdsSessionExpiredError extends Error {}
-  class PdsScopeInsufficientError extends PdsSessionExpiredError {}
+vi.mock('$lib/server/pds', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('$lib/server/pds')>();
   return {
-    createRecord: vi.fn(),
-    putRecord: vi.fn(),
+    MAX_WRITES_PER_CALL: actual.MAX_WRITES_PER_CALL,
+    PdsSessionExpiredError: actual.PdsSessionExpiredError,
+    applyWrites: vi.fn(),
     deleteRecord: vi.fn(),
-    PdsSessionExpiredError,
-    PdsScopeInsufficientError,
+    fetchAtRecord: vi.fn(),
   };
 });
 
@@ -17,16 +16,23 @@ vi.mock('$lib/server/db/remarks', () => ({
   deleteRemarkByAtUri: vi.fn(),
 }));
 
+vi.mock('$lib/server/db/media', () => ({
+  insertMedia: vi.fn(),
+  deleteMediaByAtUri: vi.fn(),
+}));
+
 vi.mock('$lib/server/db/users', () => ({
   getDefaultRemarkLicense: vi.fn(),
 }));
 
 vi.mock('$lib/server/db/identifications', () => ({
   insertIdentification: vi.fn(),
+  deleteIdentificationsByOccurrenceUris: vi.fn(),
 }));
 
 vi.mock('$lib/server/db/surveys', () => ({
   insertOccurrence: vi.fn(),
+  deleteOccurrenceByAtUri: vi.fn(),
 }));
 
 vi.mock('$lib/server/logger', () => ({
@@ -38,33 +44,55 @@ vi.mock('$lib/server/logger', () => ({
 import type { l } from '@atproto/lex';
 import type { TaxonScope } from '$lib/lexicons/bio/cuanto/protocolTarget.defs';
 import * as Occurrence from '$lib/lexicons/bio/lexicons/temp/v0-1/occurrence';
-import { insertIdentification } from '$lib/server/db/identifications';
+import {
+  deleteIdentificationsByOccurrenceUris,
+  insertIdentification,
+} from '$lib/server/db/identifications';
+import { deleteMediaByAtUri, insertMedia } from '$lib/server/db/media';
 import { deleteRemarkByAtUri, insertRemark } from '$lib/server/db/remarks';
-import { insertOccurrence } from '$lib/server/db/surveys';
+import {
+  deleteOccurrenceByAtUri,
+  insertOccurrence,
+} from '$lib/server/db/surveys';
 import { getDefaultRemarkLicense } from '$lib/server/db/users';
 import {
+  applyWrites,
   deleteRecord,
-  PdsScopeInsufficientError,
   PdsSessionExpiredError,
-  putRecord,
+  type RepoWrite,
 } from '$lib/server/pds';
+import { recordCid } from './record-cid';
 import {
-  attachIdentificationToOccurrence,
   deleteRemark,
+  planDeleteOccurrence,
+  planOccurrence,
+  planOccurrenceMedia,
+  planRemark,
   remarkLicenseResolver,
-  writeRemark,
 } from './survey-records';
+import { SurveyWritePlan } from './survey-write-plan';
 
-const FAKE_CID = 'bafyreids4hmf6hmplkmcvjn57gqxq3gj2lspkutktkj4w53hnnqavtcr34';
 const DID = 'did:test:survey-records-spec';
 const SURVEY_URI = `at://${DID}/bio.cuanto.survey/svy1`;
-const OCC_URI = `at://${DID}/bio.lexicons.temp.v0-1.occurrence/occ1`;
+const OCC_NSID = 'bio.lexicons.temp.v0-1.occurrence';
+const IDENT_NSID = 'bio.lexicons.temp.v0-1.identification';
+const REMARK_NSID = 'bio.lexicons.temp.v0-1.remark';
+const MEDIA_NSID = 'bio.lexicons.temp.v0-1.media';
 const OCC_RKEY = 'occ1';
-const IDENT_URI = `at://${DID}/bio.lexicons.temp.v0-1.identification/ident1`;
+const OCC_URI = `at://${DID}/${OCC_NSID}/${OCC_RKEY}`;
+const IDENT_URI = `at://${DID}/${IDENT_NSID}/${OCC_RKEY}`;
 const SURVEY_RKEY = 'svy1';
-const REMARK_URI = `at://${DID}/bio.lexicons.temp.v0-1.remark/${SURVEY_RKEY}`;
+const REMARK_URI = `at://${DID}/${REMARK_NSID}/${SURVEY_RKEY}`;
 const CC_BY = 'https://creativecommons.org/licenses/by/4.0/';
 const CC0 = 'https://creativecommons.org/publicdomain/zero/1.0/';
+const BLOB = {
+  $type: 'blob' as const,
+  ref: {
+    $link: 'bafkreicnhxwso4zwgun75yijrqgyuj3d6df4aytgz5idr6jnwuvocir7rq',
+  },
+  mimeType: 'image/jpeg',
+  size: 100,
+};
 
 const TAXON_SCOPE: TaxonScope = {
   $type: 'bio.cuanto.protocolTarget#taxonScope',
@@ -83,50 +111,115 @@ function makeOccRecord() {
   });
 }
 
+// Every write the plan sent, across calls.
+function sent(): RepoWrite[] {
+  return vi.mocked(applyWrites).mock.calls.flatMap(([, writes]) => writes);
+}
+
+function sentTo(collection: string) {
+  return sent().filter((w) => w.collection === collection);
+}
+
+function recordOf(write: RepoWrite | undefined) {
+  if (!write || write.action === 'delete') throw new Error('not a put');
+  return write.record;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
-  // Both the identification and the occurrence update go through putRecord now
-  // (idempotent writes, #13); route by collection so the identification call
-  // returns the ident URI and the occurrence update returns the occ URI.
-  vi.mocked(putRecord).mockImplementation(async (_did, collection) =>
-    collection.endsWith('identification')
-      ? { uri: IDENT_URI, cid: FAKE_CID }
-      : { uri: OCC_URI, cid: FAKE_CID },
+  vi.mocked(applyWrites).mockImplementation(async (_did, writes) =>
+    writes.map(() => ({})),
   );
   vi.mocked(insertIdentification).mockResolvedValue(undefined);
   vi.mocked(insertOccurrence).mockResolvedValue(undefined);
   vi.mocked(insertRemark).mockResolvedValue(undefined);
+  vi.mocked(insertMedia).mockResolvedValue(undefined);
   vi.mocked(deleteRemarkByAtUri).mockResolvedValue(undefined);
+  vi.mocked(deleteMediaByAtUri).mockResolvedValue(undefined);
+  vi.mocked(deleteOccurrenceByAtUri).mockResolvedValue(undefined);
+  vi.mocked(deleteIdentificationsByOccurrenceUris).mockResolvedValue([]);
   vi.mocked(getDefaultRemarkLicense).mockResolvedValue(null);
 });
 
-describe('attachIdentificationToOccurrence', () => {
-  test('creates identification and updates occurrence with acceptedIdentificationID', async () => {
-    const occRecord = makeOccRecord();
-    await attachIdentificationToOccurrence(
-      DID,
-      OCC_URI,
-      FAKE_CID,
-      OCC_RKEY,
-      occRecord,
-      TAXON_SCOPE,
-    );
+describe('planOccurrence', () => {
+  test('writes the occurrence alone when its target has no taxon scope', async () => {
+    const plan = new SurveyWritePlan(DID);
+    const record = makeOccRecord();
+    await planOccurrence(plan, OCC_RKEY, record, { exists: false });
+    await plan.commit();
 
-    // Identification written at the occurrence's rkey (reused, different
-    // collection) via putRecord.
-    expect(putRecord).toHaveBeenCalledWith(
+    expect(sent()).toEqual([
+      { action: 'create', collection: OCC_NSID, rkey: OCC_RKEY, record },
+    ]);
+    expect(insertOccurrence).toHaveBeenCalledWith(
       DID,
-      'bio.lexicons.temp.v0-1.identification',
       OCC_RKEY,
-      expect.objectContaining({ scientificName: TAXON_SCOPE.scientificName }),
+      record,
+      OCC_URI,
     );
-    expect(putRecord).toHaveBeenCalledWith(
+  });
+
+  test('updates an occurrence that already exists', async () => {
+    const plan = new SurveyWritePlan(DID);
+    await planOccurrence(plan, OCC_RKEY, makeOccRecord(), { exists: true });
+    await plan.commit();
+
+    expect(sentTo(OCC_NSID)[0].action).toBe('update');
+  });
+
+  test('writes an identification at the occurrence rkey in the same batch, and names it from the occurrence', async () => {
+    const plan = new SurveyWritePlan(DID);
+    const record = makeOccRecord();
+    await planOccurrence(plan, OCC_RKEY, record, {
+      exists: false,
+      taxonScope: TAXON_SCOPE,
+    });
+    await plan.commit();
+
+    expect(applyWrites).toHaveBeenCalledOnce();
+    const [ident] = sentTo(IDENT_NSID);
+    // Same rkey as the occurrence, different collection, so a retried save
+    // lands on the same identification (#13).
+    expect(ident).toMatchObject({ action: 'create', rkey: OCC_RKEY });
+    // The identification names the occurrence as it was before it named the
+    // identification back, as it did when they were written one at a time.
+    expect(recordOf(ident)).toMatchObject({
+      occurrence: { uri: OCC_URI, cid: await recordCid(OCC_NSID, record) },
+      scientificName: 'Quercus agrifolia',
+      taxonRank: 'species',
+      vernacularName: 'Coast Live Oak',
+      taxonID: TAXON_SCOPE.taxonID,
+    });
+    expect(recordOf(sentTo(OCC_NSID)[0])).toEqual({
+      ...record,
+      acceptedIdentificationID: {
+        uri: IDENT_URI,
+        cid: await recordCid(IDENT_NSID, recordOf(ident)),
+      },
+    });
+  });
+
+  test('indexes the occurrence before its identification, which names it', async () => {
+    const order: string[] = [];
+    vi.mocked(insertOccurrence).mockImplementation(async () => {
+      order.push('occurrence');
+    });
+    vi.mocked(insertIdentification).mockImplementation(async () => {
+      order.push('identification');
+    });
+    const plan = new SurveyWritePlan(DID);
+    await planOccurrence(plan, OCC_RKEY, makeOccRecord(), {
+      exists: false,
+      taxonScope: TAXON_SCOPE,
+    });
+    await plan.commit();
+
+    expect(order).toEqual(['occurrence', 'identification']);
+    expect(insertIdentification).toHaveBeenCalledWith(
       DID,
-      'bio.lexicons.temp.v0-1.occurrence',
       OCC_RKEY,
-      expect.objectContaining({
-        acceptedIdentificationID: expect.objectContaining({ uri: IDENT_URI }),
-      }),
+      expect.objectContaining({ scientificName: 'Quercus agrifolia' }),
+      IDENT_URI,
     );
     expect(insertOccurrence).toHaveBeenCalledWith(
       DID,
@@ -138,55 +231,50 @@ describe('attachIdentificationToOccurrence', () => {
     );
   });
 
-  test('skips occurrence update when identification creation fails', async () => {
-    // First putRecord (the identification) fails; the occurrence update must
-    // not run.
-    vi.mocked(putRecord).mockReset();
-    vi.mocked(putRecord).mockRejectedValueOnce(new Error('PDS unavailable'));
-    const occRecord = makeOccRecord();
-    await attachIdentificationToOccurrence(
-      DID,
-      OCC_URI,
-      FAKE_CID,
-      OCC_RKEY,
-      occRecord,
-      TAXON_SCOPE,
-    );
+  test('indexes nothing when the batch fails', async () => {
+    vi.mocked(applyWrites).mockRejectedValue(new PdsSessionExpiredError());
+    const plan = new SurveyWritePlan(DID);
+    await planOccurrence(plan, OCC_RKEY, makeOccRecord(), {
+      exists: false,
+      taxonScope: TAXON_SCOPE,
+    });
 
-    expect(putRecord).toHaveBeenCalledTimes(1);
+    await expect(plan.commit()).rejects.toBeInstanceOf(PdsSessionExpiredError);
     expect(insertOccurrence).not.toHaveBeenCalled();
+    expect(insertIdentification).not.toHaveBeenCalled();
   });
 });
 
-describe('writeRemark', () => {
+describe('planRemark', () => {
   test('writes the remark at the survey rkey, pointing back at the survey', async () => {
-    vi.mocked(putRecord).mockResolvedValue({
-      uri: REMARK_URI,
-      cid: FAKE_CID,
-    });
-
-    const uri = await writeRemark(
-      DID,
+    const plan = new SurveyWritePlan(DID);
+    const uri = await planRemark(
+      plan,
       'eventRemarks',
       SURVEY_RKEY,
       SURVEY_URI,
       'Foggy.',
       CC0,
+      false,
     );
+    await plan.commit();
 
     expect(uri).toBe(REMARK_URI);
     // Same rkey as the survey, different collection, so a retried POST
-    // overwrites instead of creating a second remark.
-    expect(putRecord).toHaveBeenCalledWith(
-      DID,
-      'bio.lexicons.temp.v0-1.remark',
-      SURVEY_RKEY,
-      expect.objectContaining({
-        subject: SURVEY_URI,
-        dwcTerm: 'eventRemarks',
-        body: 'Foggy.',
-      }),
-    );
+    // lands on the same remark instead of creating a second one.
+    expect(sent()).toEqual([
+      {
+        action: 'create',
+        collection: REMARK_NSID,
+        rkey: SURVEY_RKEY,
+        record: expect.objectContaining({
+          subject: SURVEY_URI,
+          dwcTerm: 'eventRemarks',
+          body: 'Foggy.',
+          license: CC0,
+        }),
+      },
+    ]);
     expect(insertRemark).toHaveBeenCalledWith(
       DID,
       SURVEY_RKEY,
@@ -196,82 +284,187 @@ describe('writeRemark', () => {
   });
 
   test('writes an occurrence remark at the occurrence rkey, pointing back at the occurrence', async () => {
-    const occRemarkUri = `at://${DID}/bio.lexicons.temp.v0-1.remark/${OCC_RKEY}`;
-    vi.mocked(putRecord).mockResolvedValue({
-      uri: occRemarkUri,
-      cid: FAKE_CID,
-    });
-
-    const uri = await writeRemark(
-      DID,
+    const plan = new SurveyWritePlan(DID);
+    const uri = await planRemark(
+      plan,
       'occurrenceRemarks',
       OCC_RKEY,
       OCC_URI,
       'Calling from the creek.',
-      CC0,
+      CC_BY,
+      false,
     );
+    await plan.commit();
 
-    expect(uri).toBe(occRemarkUri);
-    expect(putRecord).toHaveBeenCalledWith(
-      DID,
-      'bio.lexicons.temp.v0-1.remark',
-      OCC_RKEY,
-      expect.objectContaining({
+    expect(uri).toBe(`at://${DID}/${REMARK_NSID}/${OCC_RKEY}`);
+    expect(sentTo(REMARK_NSID)[0]).toMatchObject({
+      rkey: OCC_RKEY,
+      record: {
         subject: OCC_URI,
         dwcTerm: 'occurrenceRemarks',
         body: 'Calling from the creek.',
-      }),
-    );
-  });
-
-  test('writes the license it is given onto the record', async () => {
-    vi.mocked(putRecord).mockResolvedValue({
-      uri: REMARK_URI,
-      cid: FAKE_CID,
+        license: CC_BY,
+      },
     });
-
-    await writeRemark(
-      DID,
-      'eventRemarks',
-      SURVEY_RKEY,
-      SURVEY_URI,
-      'Foggy.',
-      CC_BY,
-    );
-
-    expect(putRecord).toHaveBeenCalledWith(
-      DID,
-      'bio.lexicons.temp.v0-1.remark',
-      SURVEY_RKEY,
-      expect.objectContaining({ license: CC_BY }),
-    );
   });
 
-  test('returns null when the write fails, so the survey is still saved', async () => {
-    vi.mocked(putRecord).mockRejectedValueOnce(new Error('PDS unavailable'));
-
-    const uri = await writeRemark(
-      DID,
+  test('updates a remark that already exists', async () => {
+    const plan = new SurveyWritePlan(DID);
+    await planRemark(
+      plan,
       'eventRemarks',
       SURVEY_RKEY,
       SURVEY_URI,
       'Foggy.',
       CC0,
+      true,
     );
+    await plan.commit();
 
-    expect(uri).toBeNull();
-    expect(insertRemark).not.toHaveBeenCalled();
+    expect(sentTo(REMARK_NSID)[0].action).toBe('update');
   });
 
-  test('rethrows an auth failure instead of silently dropping the remark', async () => {
-    // Widening the OAuth scope to cover the remark collection means existing
-    // sessions lack it. Swallowing that would save the survey and lose the
-    // remark with no explanation, so it has to reach the route's 403.
-    vi.mocked(putRecord).mockRejectedValueOnce(new PdsScopeInsufficientError());
+  test('does not index the remark when the batch fails', async () => {
+    vi.mocked(applyWrites).mockRejectedValue(new PdsSessionExpiredError());
+    const plan = new SurveyWritePlan(DID);
+    await planRemark(
+      plan,
+      'eventRemarks',
+      SURVEY_RKEY,
+      SURVEY_URI,
+      'Foggy.',
+      CC0,
+      false,
+    );
 
-    await expect(
-      writeRemark(DID, 'eventRemarks', SURVEY_RKEY, SURVEY_URI, 'Foggy.', CC0),
-    ).rejects.toBeInstanceOf(PdsSessionExpiredError);
+    await expect(plan.commit()).rejects.toBeInstanceOf(PdsSessionExpiredError);
+    expect(insertRemark).not.toHaveBeenCalled();
+  });
+});
+
+describe('planOccurrenceMedia', () => {
+  test('writes a media record per new photo and returns strong refs in order', async () => {
+    const existing = {
+      uri: `at://${DID}/${MEDIA_NSID}/kept`,
+      cid: 'bafykept',
+    };
+    const plan = new SurveyWritePlan(DID);
+    const refs = await planOccurrenceMedia(plan, SURVEY_RKEY, [
+      {
+        localId: 'p1',
+        image: BLOB,
+        alt: 'Bark',
+        aspectRatio: { width: 4, height: 3 },
+      },
+      existing,
+    ]);
+    await plan.commit();
+
+    // The ref passes through: no write for a photo already on the PDS.
+    expect(sentTo(MEDIA_NSID)).toHaveLength(1);
+    const [write] = sentTo(MEDIA_NSID);
+    expect(write.action).toBe('create');
+    const record = recordOf(write);
+    expect(record).toMatchObject({
+      image: BLOB,
+      alt: 'Bark',
+      aspectRatio: { width: 4, height: 3 },
+      license: CC_BY,
+    });
+    expect(refs).toEqual([
+      {
+        uri: `at://${DID}/${MEDIA_NSID}/${write.rkey}`,
+        cid: await recordCid(MEDIA_NSID, record),
+      },
+      existing,
+    ]);
+    expect(insertMedia).toHaveBeenCalledWith(
+      DID,
+      write.rkey,
+      record,
+      refs[0].uri,
+      refs[0].cid,
+    );
+  });
+
+  test('gives a retried photo the same key', async () => {
+    const keyFor = async () => {
+      const plan = new SurveyWritePlan(DID);
+      const [ref] = await planOccurrenceMedia(plan, SURVEY_RKEY, [
+        { localId: 'p1', image: BLOB },
+      ]);
+      return ref.uri;
+    };
+    expect(await keyFor()).toBe(await keyFor());
+  });
+});
+
+describe('planDeleteOccurrence', () => {
+  test('deletes the occurrence, its identifications, remark, and photos in one batch', async () => {
+    const remarkUri = `at://${DID}/${REMARK_NSID}/${OCC_RKEY}`;
+    const mediaUri = `at://${DID}/${MEDIA_NSID}/m1`;
+    const plan = new SurveyWritePlan(DID);
+    planDeleteOccurrence(plan, OCC_URI, {
+      identificationUris: [IDENT_URI],
+      remarkUri,
+      mediaUris: [mediaUri],
+    });
+    await plan.commit();
+
+    expect(applyWrites).toHaveBeenCalledOnce();
+    expect(sent().map((w) => `${w.action} ${w.collection}/${w.rkey}`)).toEqual([
+      // The occurrence first: it never names a record already deleted.
+      `delete ${OCC_NSID}/${OCC_RKEY}`,
+      `delete ${IDENT_NSID}/${OCC_RKEY}`,
+      `delete ${REMARK_NSID}/${OCC_RKEY}`,
+      `delete ${MEDIA_NSID}/m1`,
+    ]);
+    expect(deleteRemarkByAtUri).toHaveBeenCalledWith(remarkUri);
+    expect(deleteMediaByAtUri).toHaveBeenCalledWith(mediaUri);
+  });
+
+  test("drops the identification rows before the occurrence's, which they reference", async () => {
+    const order: string[] = [];
+    vi.mocked(deleteIdentificationsByOccurrenceUris).mockImplementation(
+      async () => {
+        order.push('identifications');
+        return [];
+      },
+    );
+    vi.mocked(deleteOccurrenceByAtUri).mockImplementation(async () => {
+      order.push('occurrence');
+    });
+    const plan = new SurveyWritePlan(DID);
+    planDeleteOccurrence(plan, OCC_URI, { identificationUris: [] });
+    await plan.commit();
+
+    expect(deleteIdentificationsByOccurrenceUris).toHaveBeenCalledWith([
+      OCC_URI,
+    ]);
+    expect(order).toEqual(['identifications', 'occurrence']);
+  });
+
+  test("leaves another user's identification of the occurrence on their PDS", async () => {
+    const foreign = `at://did:plc:other/${IDENT_NSID}/x`;
+    const plan = new SurveyWritePlan(DID);
+    planDeleteOccurrence(plan, OCC_URI, { identificationUris: [foreign] });
+    await plan.commit();
+
+    expect(sentTo(IDENT_NSID)).toEqual([]);
+  });
+
+  test('keeps the index when the batch fails', async () => {
+    vi.mocked(applyWrites).mockRejectedValue(new PdsSessionExpiredError());
+    const plan = new SurveyWritePlan(DID);
+    planDeleteOccurrence(plan, OCC_URI, {
+      identificationUris: [IDENT_URI],
+      remarkUri: REMARK_URI,
+    });
+
+    await expect(plan.commit()).rejects.toBeInstanceOf(PdsSessionExpiredError);
+    expect(deleteOccurrenceByAtUri).not.toHaveBeenCalled();
+    expect(deleteIdentificationsByOccurrenceUris).not.toHaveBeenCalled();
+    expect(deleteRemarkByAtUri).not.toHaveBeenCalled();
   });
 });
 

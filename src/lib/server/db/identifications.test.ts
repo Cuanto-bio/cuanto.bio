@@ -24,6 +24,7 @@ import sql from '$lib/server/db';
 import {
   deleteIdentificationsByOccurrenceUris,
   getIdentificationsForOccurrences,
+  getIdentificationUrisByOccurrenceUris,
   insertIdentification,
 } from './identifications';
 
@@ -100,6 +101,23 @@ describe('deleteIdentificationsByOccurrenceUris', () => {
     await expect(deleteIdentificationsByOccurrenceUris([])).resolves.toEqual(
       [],
     );
+    expect(mockSql).not.toHaveBeenCalled();
+  });
+});
+
+describe('getIdentificationUrisByOccurrenceUris', () => {
+  test('groups the identification URIs under their occurrence', async () => {
+    const occ = 'at://did:plc:abc/bio.lexicons.temp.v0-1.occurrence/3occ';
+    mockSql.mockResolvedValueOnce([
+      { at_uri: 'at://a/ident/1', occurrence_uri: occ },
+      { at_uri: 'at://b/ident/2', occurrence_uri: occ },
+    ]);
+    const byOccurrence = await getIdentificationUrisByOccurrenceUris([occ]);
+    expect(byOccurrence.get(occ)).toEqual(['at://a/ident/1', 'at://b/ident/2']);
+  });
+
+  test('short-circuits on an empty array', async () => {
+    expect((await getIdentificationUrisByOccurrenceUris([])).size).toBe(0);
     expect(mockSql).not.toHaveBeenCalled();
   });
 });

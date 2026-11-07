@@ -39,6 +39,25 @@ export async function deleteIdentificationsByOccurrenceUris(
   `;
 }
 
+// The AT-URIs of each occurrence's identifications, from any repo, keyed by
+// occurrence URI.
+export async function getIdentificationUrisByOccurrenceUris(
+  occurrenceUris: string[],
+): Promise<Map<string, string[]>> {
+  const byOccurrence = new Map<string, string[]>();
+  if (occurrenceUris.length === 0) return byOccurrence;
+  const rows = await sql<{ at_uri: string; occurrence_uri: string }[]>`
+    SELECT at_uri, occurrence_uri FROM identifications
+    WHERE occurrence_uri = ANY(${occurrenceUris})
+  `;
+  for (const row of rows) {
+    const uris = byOccurrence.get(row.occurrence_uri) ?? [];
+    uris.push(row.at_uri);
+    byOccurrence.set(row.occurrence_uri, uris);
+  }
+  return byOccurrence;
+}
+
 export async function deleteIdentificationByAtUri(
   atUri: string,
 ): Promise<void> {

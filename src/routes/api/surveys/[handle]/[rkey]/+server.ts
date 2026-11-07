@@ -21,9 +21,11 @@ import {
   occurrenceMetadataFromSurveyInput,
 } from '$lib/occurrenceMetadata';
 import { type RemarkInput, validateRemark } from '$lib/remarks';
-import { deleteIdentificationsByOccurrenceUris } from '$lib/server/db/identifications';
 import {
-  deleteOccurrenceByAtUri,
+  deleteIdentificationsByOccurrenceUris,
+  getIdentificationUrisByOccurrenceUris,
+} from '$lib/server/db/identifications';
+import {
   deleteOccurrencesBySurveyUri,
   deleteSurveyByAtUri,
   getOccurrencesForSurveys,
@@ -38,17 +40,21 @@ import {
   gcSurveyTargetsIfUnused,
   materializeSurveyTargets,
 } from '$lib/server/materialize-targets';
-import { createRecord, deleteRecord, putRecord } from '$lib/server/pds';
+import { deleteRecord } from '$lib/server/pds';
 import { pdsAuthErrorResponse } from '$lib/server/pds-error-response';
 import {
-  attachIdentificationToOccurrence,
   deleteMedia,
   deleteRemark,
+  planDeleteMedia,
+  planDeleteOccurrence,
+  planDeleteRemark,
+  planOccurrence,
+  planOccurrenceMedia,
+  planRemark,
   remarkLicenseResolver,
-  writeOccurrenceMedia,
-  writeRemark,
 } from '$lib/server/survey-records';
 import { eventDateIsInFuture } from '$lib/server/survey-validation';
+import { SurveyWritePlan } from '$lib/server/survey-write-plan';
 import { surveyTargetUriFor } from '$lib/surveyTargets';
 import { generateTid, occurrenceRkey } from '$lib/tid';
 import type { RequestHandler } from './$types';
@@ -65,14 +71,14 @@ function ownRemarkUri(did: string, uri: string | undefined) {
 
 /**
  * Applies an edit to the remark a survey or occurrence references, and returns
- * the reference to write on that subject plus, when the remark was cleared, the
- * remark to delete once the subject no longer names it.
+ * the reference to write on that subject. When the remark was cleared, it is
+ * queued for deletion.
  *
  * `input` is a tri-state: undefined preserves the existing remark, null (or a
- * blank body) removes it, a body replaces it. The remark is written here,
- * before the subject, and deleted by the caller after it, because the forward
- * reference is authoritative: the subject must never name a record that does
- * not exist.
+ * blank body) removes it, a body replaces it. The remark is written or deleted
+ * in the same batch as the subject, the write ahead of it and the delete after
+ * it, because the forward reference is authoritative: the subject must never
+ * name a record that does not exist.
  *
  * A reference into another user's repo is never ours to rewrite or delete: an
  * edit that sets or clears the remark replaces or drops the reference without
@@ -81,35 +87,36 @@ function ownRemarkUri(did: string, uri: string | undefined) {
  * `licenseFor` is the request's remarkLicenseResolver.
  */
 async function resolveRemarkEdit(
-  did: string,
+  plan: SurveyWritePlan,
   dwcTerm: 'eventRemarks' | 'occurrenceRemarks',
   subjectRkey: string,
   subjectUri: string,
   existingID: string | undefined,
   input: RemarkInput | null | undefined,
   licenseFor: (picked?: string) => Promise<string>,
-): Promise<{ remarksID?: string; remarkUriToDelete?: string }> {
-  if (input === undefined) return { remarksID: existingID };
-  const existingOwnUri = ownRemarkUri(did, existingID);
+): Promise<string | undefined> {
+  if (input === undefined) return existingID;
+  const existingOwnUri = ownRemarkUri(plan.did, existingID);
   const body = input?.body.trim() ?? '';
-  if (!body) return { remarkUriToDelete: existingOwnUri };
+  if (!body) {
+    if (existingOwnUri) planDeleteRemark(plan, existingOwnUri);
+    return undefined;
+  }
   // Follow the rkey the remark already has: another client may have written
   // it at a key of its own choosing, and overwriting our derived key instead
   // would leave that record orphaned.
   const remarkRkey = existingOwnUri
     ? parseAtUri(existingOwnUri).rkey
     : subjectRkey;
-  // On failure keep the old reference: the previous record is still there
-  // untouched, so dropping the link would orphan it.
-  const written = await writeRemark(
-    did,
+  return planRemark(
+    plan,
     dwcTerm,
     remarkRkey,
     subjectUri,
     body,
     await licenseFor(input?.license),
+    !!existingOwnUri,
   );
-  return { remarksID: written ?? existingID };
 }
 
 // Surveys are publicly readable. Auth is required only to prevent anonymous
@@ -278,43 +285,6 @@ type SurveyEditInput = {
   deletedIncidentalUris?: string[];
 };
 
-// Deletes an occurrence and its identification(s) from both the local DB and the
-// PDS. Identifications go first, or the occurrence delete can trip the
-// identifications_occurrence_uri_fkey constraint. PDS delete failures are logged
-// but non-fatal (the local record is already gone).
-//
-// The occurrence's own remark goes too, after the occurrence: a remark nothing
-// references fills no term, so keeping it would only leave an orphan. If the
-// occurrence could not be deleted from the PDS it still names the remark, so
-// the remark is kept rather than left as a dangling reference. Its photos follow
-// the same rule.
-async function deleteOccurrenceAndIdentifications(
-  atUri: string,
-  remarkUri: string | undefined,
-  mediaUris: string[],
-): Promise<void> {
-  const identRows = await deleteIdentificationsByOccurrenceUris([atUri]);
-  for (const { at_uri } of identRows) {
-    try {
-      await deleteRecord(at_uri);
-    } catch (err) {
-      log.error({ err, at_uri }, 'Failed to delete identification from PDS');
-    }
-  }
-  await deleteOccurrenceByAtUri(atUri);
-  try {
-    await deleteRecord(atUri);
-  } catch (err) {
-    log.error({ err, atUri }, 'Failed to delete occurrence from PDS');
-    return;
-  }
-  // An auth failure here propagates after the occurrence is already gone, and
-  // a retried PUT no longer finds it in the survey, so the remark is orphaned.
-  // The session would have to expire between these two calls; accepted.
-  for (const mediaUri of mediaUris) await deleteMedia(mediaUri);
-  if (remarkUri) await deleteRemark(remarkUri);
-}
-
 export const PUT: RequestHandler = async (event) => {
   if (!event.locals.did) {
     return json({ error: 'Unauthorized' }, { status: 401 });
@@ -323,9 +293,8 @@ export const PUT: RequestHandler = async (event) => {
   try {
     return await putSurvey(event, event.locals.did);
   } catch (err) {
-    // writeRemark and deleteRemark rethrow auth failures so the
-    // client can prompt for sign-in or the missing scope rather than show a
-    // generic error.
+    // The commit rethrows auth failures so the client can prompt for sign-in
+    // or the missing scope rather than show a generic error.
     const authResp = pdsAuthErrorResponse(err);
     if (authResp) return authResp;
     throw err;
@@ -450,19 +419,23 @@ async function putSurvey(
             source: body.track.source as 'device' | 'uploaded',
           };
 
-  // eventRemark: see resolveRemarkEdit. Written before the survey record, and
-  // deleted after it, for the same reason as on create.
+  // Every record the edit writes or deletes goes to the PDS in one
+  // applyWrites call (#116), so a failure partway leaves nothing behind for a
+  // retry to duplicate, and is indexed only once the PDS has it.
+  const plan = new SurveyWritePlan(did);
+
+  // eventRemark: see resolveRemarkEdit. Written ahead of the survey record,
+  // and deleted after it, for the same reason as on create.
   const licenseFor = remarkLicenseResolver(did);
-  const { remarksID: eventRemarksID, remarkUriToDelete } =
-    await resolveRemarkEdit(
-      did,
-      'eventRemarks',
-      survey.rkey,
-      survey.atUri,
-      survey.record.eventRemarksID,
-      body.eventRemark,
-      licenseFor,
-    );
+  const eventRemarksID = await resolveRemarkEdit(
+    plan,
+    'eventRemarks',
+    survey.rkey,
+    survey.atUri,
+    survey.record.eventRemarksID,
+    body.eventRemark,
+    licenseFor,
+  );
 
   // Update the survey record (preserve original createdAt and protocol ref)
   const surveyRecord = Survey.$build({
@@ -483,9 +456,10 @@ async function putSurvey(
       : {}),
   });
   const surveyRkey = survey.rkey;
-  await putRecord(did, Survey.$type, surveyRkey, surveyRecord);
-  await insertSurvey(did, surveyRkey, surveyRecord, survey.atUri);
-  if (remarkUriToDelete) await deleteRemark(remarkUriToDelete);
+  await plan.put(Survey.$nsid, surveyRkey, surveyRecord, {
+    exists: true,
+    index: () => insertSurvey(did, surveyRkey, surveyRecord, survey.atUri),
+  });
 
   // Survey-derived metadata for occurrences. On edit we fill gaps but never
   // clobber metadata already on an occurrence (see mergeOccurrenceMetadata).
@@ -560,27 +534,27 @@ async function putSurvey(
           organismQuantity: occ.organismQuantity,
           organismQuantityType: 'individuals',
         });
-        const { remarksID: occurrenceRemarksID, remarkUriToDelete } =
-          await resolveRemarkEdit(
-            did,
-            'occurrenceRemarks',
-            occRkey,
-            occ.atUri,
-            existingOcc?.record.occurrenceRemarksID,
-            occ.remark,
-            licenseFor,
-          );
-        // Written before the occurrence and deleted after it, like the remark.
-        // A kept photo takes the CID the occurrence already names, not the
-        // client's; validation has already confirmed the occurrence names it.
+        const occurrenceRemarksID = await resolveRemarkEdit(
+          plan,
+          'occurrenceRemarks',
+          occRkey,
+          occ.atUri,
+          existingOcc?.record.occurrenceRemarksID,
+          occ.remark,
+          licenseFor,
+        );
+        // Written ahead of the occurrence and deleted after it, like the
+        // remark. A kept photo takes the CID the occurrence already names, not
+        // the client's; validation has already confirmed the occurrence names
+        // it.
         const existingRefs = new Map(
           (existingOcc?.record.media ?? []).map((m) => [m.uri as string, m]),
         );
         const media =
           occ.media == null
             ? (existingOcc?.record.media ?? [])
-            : await writeOccurrenceMedia(
-                did,
+            : await planOccurrenceMedia(
+                plan,
                 surveyRkey,
                 occ.media.map((m) =>
                   isMediaRef(m) ? (existingRefs.get(m.uri) ?? m) : m,
@@ -600,26 +574,27 @@ async function putSurvey(
             : {}),
           ...(media.length > 0 ? { media } : {}),
         };
-        await putRecord(did, Occurrence.$type, occRkey, withIdent);
-        await insertOccurrence(did, occRkey, withIdent, occ.atUri);
-        if (remarkUriToDelete) await deleteRemark(remarkUriToDelete);
+        const occUri = occ.atUri;
+        await plan.put(Occurrence.$nsid, occRkey, withIdent, {
+          exists: true,
+          index: () => insertOccurrence(did, occRkey, withIdent, occUri),
+        });
         for (const uri of ownMediaUris(did, existingOcc?.record.media)) {
-          if (!kept.has(uri)) await deleteMedia(uri);
+          if (!kept.has(uri)) planDeleteMedia(plan, uri);
         }
       }
       // else: zero count and not explicitly deleted — preserve as-is.
     } else if (hasCount) {
-      // New occurrence. putRecord at a fresh rkey rather than createRecord, so
-      // the occurrence's AT-URI is known before the write and its remark can be
-      // written first. One with a client id takes its key from that, as on
-      // create, so a retried save overwrites it rather than counting its
-      // individuals twice (#13).
+      // New occurrence, at an rkey chosen here so its AT-URI is known before
+      // the write and its remark can name it. One with a client id takes its
+      // key from that, as on create, so a retried save lands on it rather than
+      // counting its individuals twice (#13).
       const occRkey = occ.localId
         ? occurrenceRkey(surveyRkey, occ.surveyTargetUri, occ.localId)
         : generateTid();
       const occUri = `at://${did}/${Occurrence.$nsid}/${occRkey}`;
-      const { remarksID: occurrenceRemarksID } = await resolveRemarkEdit(
-        did,
+      const occurrenceRemarksID = await resolveRemarkEdit(
+        plan,
         'occurrenceRemarks',
         occRkey,
         occUri,
@@ -627,8 +602,8 @@ async function putSurvey(
         occ.remark,
         licenseFor,
       );
-      const media = await writeOccurrenceMedia(
-        did,
+      const media = await planOccurrenceMedia(
+        plan,
         surveyRkey,
         occ.media ?? [],
       );
@@ -647,25 +622,10 @@ async function putSurvey(
           : {}),
         ...(media.length > 0 ? { media } : {}),
       });
-      const { cid: occCid } = await putRecord(
-        did,
-        Occurrence.$nsid,
-        occRkey,
-        occRecord,
-      );
-      await insertOccurrence(did, occRkey, occRecord, occUri);
-
-      const taxonScope = taxonScopeMap.get(occ.surveyTargetUri);
-      if (taxonScope) {
-        await attachIdentificationToOccurrence(
-          did,
-          occUri,
-          occCid,
-          occRkey,
-          occRecord,
-          taxonScope,
-        );
-      }
+      await planOccurrence(plan, occRkey, occRecord, {
+        exists: false,
+        taxonScope: taxonScopeMap.get(occ.surveyTargetUri),
+      });
     }
   }
 
@@ -714,8 +674,11 @@ async function putSurvey(
             ? { media: existingOcc.record.media }
             : {}),
         };
-        await putRecord(did, Occurrence.$type, occRkey, withIdent);
-        await insertOccurrence(did, occRkey, withIdent, inc.atUri);
+        const incUri = inc.atUri;
+        await plan.put(Occurrence.$nsid, occRkey, withIdent, {
+          exists: true,
+          index: () => insertOccurrence(did, occRkey, withIdent, incUri),
+        });
       }
       // else: zero count and not explicitly deleted — preserve as-is.
     } else if (hasCount) {
@@ -727,21 +690,9 @@ async function putSurvey(
         organismQuantity: inc.organismQuantity,
         organismQuantityType: 'individuals',
       });
-      const { uri: occUri, cid: occCid } = await createRecord(
-        did,
-        Occurrence.$nsid,
-        occRecord,
-      );
-      const occRkey = occUri.split('/').at(-1) ?? '';
-      await insertOccurrence(did, occRkey, occRecord, occUri);
-
-      await attachIdentificationToOccurrence(
-        did,
-        occUri,
-        occCid,
-        occRkey,
-        occRecord,
-        {
+      await planOccurrence(plan, generateTid(), occRecord, {
+        exists: false,
+        taxonScope: {
           $type: taxonScopeType.$type,
           scientificName: inc.scientificName ?? '',
           taxonRank: inc.taxonRank ?? 'unknown',
@@ -749,13 +700,14 @@ async function putSurvey(
           ...(inc.taxonID ? { taxonID: inc.taxonID as l.UriString } : {}),
           ...(inc.vernacularName ? { vernacularName: inc.vernacularName } : {}),
         },
-      );
+      });
     }
   }
 
   // Explicit deletion pass (#24): remove exactly the occurrences and incidentals
   // the client named, and only if they belong to this survey. Nothing is deleted
   // by absence or by zero count.
+  const toDelete: string[] = [];
   for (const atUri of new Set([
     ...deletedOccurrenceUris,
     ...deletedIncidentalUris,
@@ -767,13 +719,20 @@ async function putSurvey(
       );
       continue;
     }
-    const existing = survey.occurrences.find((o) => o.atUri === atUri);
-    await deleteOccurrenceAndIdentifications(
-      atUri,
-      ownRemarkUri(did, existing?.record.occurrenceRemarksID),
-      ownMediaUris(did, existing?.record.media),
-    );
+    toDelete.push(atUri);
   }
+  const identUrisByOccurrence =
+    await getIdentificationUrisByOccurrenceUris(toDelete);
+  for (const atUri of toDelete) {
+    const existing = survey.occurrences.find((o) => o.atUri === atUri);
+    planDeleteOccurrence(plan, atUri, {
+      identificationUris: identUrisByOccurrence.get(atUri) ?? [],
+      remarkUri: ownRemarkUri(did, existing?.record.occurrenceRemarksID),
+      mediaUris: ownMediaUris(did, existing?.record.media),
+    });
+  }
+
+  await plan.commit();
 
   const updated = await getSurveyDetailByHandleAndRkey(
     params.handle,

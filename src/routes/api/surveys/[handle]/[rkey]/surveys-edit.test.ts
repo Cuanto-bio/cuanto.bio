@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
-vi.mock('$lib/server/pds', () => {
-  class PdsSessionExpiredError extends Error {}
-  class PdsScopeInsufficientError extends PdsSessionExpiredError {}
+vi.mock('$lib/server/pds', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('$lib/server/pds')>();
   return {
-    createRecord: vi.fn(),
-    putRecord: vi.fn(),
+    MAX_WRITES_PER_CALL: actual.MAX_WRITES_PER_CALL,
+    PdsSessionExpiredError: actual.PdsSessionExpiredError,
+    PdsScopeInsufficientError: actual.PdsScopeInsufficientError,
+    applyWrites: vi.fn(),
     deleteRecord: vi.fn(),
-    PdsSessionExpiredError,
-    PdsScopeInsufficientError,
+    fetchAtRecord: vi.fn(),
   };
 });
 
@@ -26,7 +26,22 @@ vi.mock('$lib/server/db/surveys', () => ({
 
 vi.mock('$lib/server/db/identifications', () => ({
   deleteIdentificationsByOccurrenceUris: vi.fn().mockResolvedValue([]),
+  getIdentificationUrisByOccurrenceUris: vi.fn().mockResolvedValue(new Map()),
   insertIdentification: vi.fn(),
+}));
+
+vi.mock('$lib/server/db/media', () => ({
+  insertMedia: vi.fn(),
+  deleteMediaByAtUri: vi.fn(),
+}));
+
+vi.mock('$lib/server/db/remarks', () => ({
+  insertRemark: vi.fn(),
+  deleteRemarkByAtUri: vi.fn(),
+}));
+
+vi.mock('$lib/server/db/users', () => ({
+  getDefaultRemarkLicense: vi.fn().mockResolvedValue(null),
 }));
 
 vi.mock('$lib/server/materialize-targets', () => ({
@@ -52,8 +67,12 @@ vi.mock('$lib/server/logger', () => ({
 }));
 
 import { isHttpError } from '@sveltejs/kit';
-import sql from '$lib/server/db';
-import { deleteIdentificationsByOccurrenceUris } from '$lib/server/db/identifications';
+import {
+  deleteIdentificationsByOccurrenceUris,
+  getIdentificationUrisByOccurrenceUris,
+  insertIdentification,
+} from '$lib/server/db/identifications';
+import { deleteMediaByAtUri, insertMedia } from '$lib/server/db/media';
 import {
   deleteOccurrenceByAtUri,
   deleteOccurrencesBySurveyUri,
@@ -65,13 +84,24 @@ import {
   insertOccurrence,
   insertSurvey,
 } from '$lib/server/db/surveys';
-import { createRecord, deleteRecord, putRecord } from '$lib/server/pds';
+import {
+  applyWrites,
+  deleteRecord,
+  fetchAtRecord,
+  PdsSessionExpiredError,
+  type RepoWrite,
+} from '$lib/server/pds';
+import { recordCid } from '$lib/server/record-cid';
 import { DELETE, GET, PUT } from './+server';
 
 const FAKE_CID = 'bafyreids4hmf6hmplkmcvjn57gqxq3gj2lspkutktkj4w53hnnqavtcr34';
 const DID = 'did:test:surveys-edit-spec';
 const HANDLE = 'testuser';
 const RKEY = 'survey1';
+const SURVEY_NSID = 'bio.cuanto.survey';
+const OCC_NSID = 'bio.lexicons.temp.v0-1.occurrence';
+const IDENT_NSID = 'bio.lexicons.temp.v0-1.identification';
+const MEDIA_NSID = 'bio.lexicons.temp.v0-1.media';
 
 const PROTOCOL_URI = `at://${DID}/bio.cuanto.surveyProtocol/proto1`;
 const SURVEY_URI = `at://${DID}/bio.cuanto.survey/${RKEY}`;
@@ -204,23 +234,54 @@ const basePutBody = {
   incidentals: [],
 };
 
+type PutWrite = Extract<RepoWrite, { action: 'create' | 'update' }>;
+
+// Every write the save sent to the PDS, in order, across applyWrites calls.
+function writes(): RepoWrite[] {
+  return vi.mocked(applyWrites).mock.calls.flatMap(([, w]) => w);
+}
+
+function putsTo(collection: string): PutWrite[] {
+  return writes().filter(
+    (w): w is PutWrite => w.action !== 'delete' && w.collection === collection,
+  );
+}
+
+function deletedUris() {
+  return writes()
+    .filter((w) => w.action === 'delete')
+    .map((w) => `at://${DID}/${w.collection}/${w.rkey}`);
+}
+
+function surveyRecord() {
+  return putsTo(SURVEY_NSID)[0]?.record as Record<string, unknown>;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(getSurveyOwnerDid).mockResolvedValue(DID);
   vi.mocked(getSurveyDetailByHandleAndRkey).mockResolvedValue(
     FAKE_SURVEY as never,
   );
-  // Echo back at://did/collection/rkey (as the real PDS_MOCK does). The survey
-  // update lands at bio.cuanto.survey/RKEY = SURVEY_URI, and identifications are
-  // now putRecord'd at their occurrence's rkey (#13).
-  vi.mocked(putRecord).mockImplementation(async (did, collection, rkey) => ({
-    uri: `at://${did}/${collection}/${rkey}`,
-    cid: FAKE_CID,
-  }));
+  // Mirror a PDS that gives each record the CID it hashes to.
+  vi.mocked(applyWrites).mockImplementation(async (did, ws) =>
+    Promise.all(
+      ws.map(async (w) =>
+        w.action === 'delete'
+          ? {}
+          : {
+              uri: `at://${did}/${w.collection}/${w.rkey}`,
+              cid: await recordCid(w.collection, w.record),
+            },
+      ),
+    ),
+  );
+  vi.mocked(fetchAtRecord).mockResolvedValue(null);
   vi.mocked(insertSurvey).mockResolvedValue(undefined);
   vi.mocked(getOccurrencesForSurveys).mockResolvedValue([]);
   vi.mocked(deleteOccurrencesBySurveyUri).mockResolvedValue([]);
   vi.mocked(deleteIdentificationsByOccurrenceUris).mockResolvedValue([]);
+  vi.mocked(getIdentificationUrisByOccurrenceUris).mockResolvedValue(new Map());
 });
 
 describe('DELETE /api/surveys/[handle]/[rkey]', () => {
@@ -321,20 +382,23 @@ describe('PUT /api/surveys/[handle]/[rkey]', () => {
     };
     const resp = await callPut(DID, body);
     expect(resp.status).toBe(422);
+    expect(applyWrites).not.toHaveBeenCalled();
   });
 
-  test('updates survey record via putRecord', async () => {
+  test('updates the survey record in place', async () => {
     vi.mocked(getSurveyDetailByHandleAndRkey).mockResolvedValue(
       FAKE_SURVEY as never,
     );
     const resp = await callPut(DID, { ...basePutBody, eventDurationValue: 60 });
     expect(resp.status).toBe(200);
-    expect(putRecord).toHaveBeenCalledWith(
-      DID,
-      'bio.cuanto.survey',
-      RKEY,
-      expect.objectContaining({ eventDurationValue: 60 }),
-    );
+    expect(putsTo(SURVEY_NSID)).toEqual([
+      {
+        action: 'update',
+        collection: SURVEY_NSID,
+        rkey: RKEY,
+        record: expect.objectContaining({ eventDurationValue: 60 }),
+      },
+    ]);
     expect(insertSurvey).toHaveBeenCalled();
   });
 
@@ -354,12 +418,14 @@ describe('PUT /api/surveys/[handle]/[rkey]', () => {
     };
     const resp = await callPut(DID, body);
     expect(resp.status).toBe(200);
-    expect(putRecord).toHaveBeenCalledWith(
-      DID,
-      'bio.lexicons.temp.v0-1.occurrence',
-      OCC_URI.split('/').at(-1),
-      expect.objectContaining({ organismQuantity: '5' }),
-    );
+    expect(putsTo(OCC_NSID)).toEqual([
+      {
+        action: 'update',
+        collection: OCC_NSID,
+        rkey: 'occ1',
+        record: expect.objectContaining({ organismQuantity: '5' }),
+      },
+    ]);
     expect(insertOccurrence).toHaveBeenCalled();
   });
 
@@ -377,7 +443,7 @@ describe('PUT /api/surveys/[handle]/[rkey]', () => {
     expect(resp.status).toBe(200);
     // Zero count no longer deletes; only an explicit deletedOccurrenceUris does.
     expect(deleteOccurrenceByAtUri).not.toHaveBeenCalled();
-    expect(deleteRecord).not.toHaveBeenCalledWith(OCC_URI);
+    expect(deletedUris()).not.toContain(OCC_URI);
   });
 
   test('deletes an occurrence named in deletedOccurrenceUris (#24)', async () => {
@@ -392,7 +458,33 @@ describe('PUT /api/surveys/[handle]/[rkey]', () => {
     const resp = await callPut(DID, body);
     expect(resp.status).toBe(200);
     expect(deleteOccurrenceByAtUri).toHaveBeenCalledWith(OCC_URI);
-    expect(deleteRecord).toHaveBeenCalledWith(OCC_URI);
+    expect(deletedUris()).toContain(OCC_URI);
+  });
+
+  test("deletes a deleted occurrence's identifications in the same batch", async () => {
+    const identUri = `at://${DID}/${IDENT_NSID}/occ1`;
+    const foreignIdent = `at://did:test:other/${IDENT_NSID}/x`;
+    vi.mocked(getSurveyDetailByHandleAndRkey).mockResolvedValue(
+      FAKE_SURVEY_WITH_OCC as never,
+    );
+    vi.mocked(getIdentificationUrisByOccurrenceUris).mockResolvedValue(
+      new Map([[OCC_URI, [identUri, foreignIdent]]]),
+    );
+    const resp = await callPut(DID, {
+      ...basePutBody,
+      deletedOccurrenceUris: [OCC_URI],
+    });
+    expect(resp.status).toBe(200);
+    expect(getIdentificationUrisByOccurrenceUris).toHaveBeenCalledWith([
+      OCC_URI,
+    ]);
+    expect(applyWrites).toHaveBeenCalledOnce();
+    // Another user's identification is theirs to delete; only its index row
+    // goes, with the occurrence's.
+    expect(deletedUris()).toEqual([OCC_URI, identUri]);
+    expect(deleteIdentificationsByOccurrenceUris).toHaveBeenCalledWith([
+      OCC_URI,
+    ]);
   });
 
   test('ignores a delete request for an occurrence not in the survey (#24)', async () => {
@@ -409,15 +501,13 @@ describe('PUT /api/surveys/[handle]/[rkey]', () => {
     const resp = await callPut(DID, body);
     expect(resp.status).toBe(200);
     expect(deleteOccurrenceByAtUri).not.toHaveBeenCalled();
+    expect(deletedUris()).toEqual([]);
   });
 
   test('creates new occurrence for target with count when no prior occurrence', async () => {
     vi.mocked(getSurveyDetailByHandleAndRkey).mockResolvedValue(
       FAKE_SURVEY as never,
     );
-    // sql called for batch protocol_targets lookup; empty scope → no identification created
-    // biome-ignore lint/suspicious/noExplicitAny: sql mock needs any cast
-    vi.mocked(sql as any).mockResolvedValueOnce([{ record: { scope: [] } }]);
     const body = {
       ...basePutBody,
       occurrences: [
@@ -429,19 +519,22 @@ describe('PUT /api/surveys/[handle]/[rkey]', () => {
     };
     const resp = await callPut(DID, body);
     expect(resp.status).toBe(200);
-    // putRecord at a fresh rkey rather than createRecord, so the occurrence's
-    // AT-URI is known before the write and its remark can go first (#74).
-    expect(createRecord).not.toHaveBeenCalled();
-    expect(putRecord).toHaveBeenCalledWith(
-      DID,
-      'bio.lexicons.temp.v0-1.occurrence',
-      expect.any(String),
-      expect.objectContaining({
-        eventID: SURVEY_URI,
-        surveyTargetID: `at://${DID}/bio.cuanto.surveyTarget/target1`,
-        organismQuantity: '2',
-      }),
-    );
+    // At an rkey chosen here, so the occurrence's AT-URI is known before the
+    // write and its remark can name it (#74).
+    expect(putsTo(OCC_NSID)).toEqual([
+      {
+        action: 'create',
+        collection: OCC_NSID,
+        rkey: expect.any(String),
+        record: expect.objectContaining({
+          eventID: SURVEY_URI,
+          surveyTargetID: `at://${DID}/bio.cuanto.surveyTarget/target1`,
+          organismQuantity: '2',
+        }),
+      },
+    ]);
+    // An empty scope → no identification.
+    expect(putsTo(IDENT_NSID)).toEqual([]);
     expect(insertOccurrence).toHaveBeenCalled();
   });
 
@@ -468,28 +561,22 @@ describe('PUT /api/surveys/[handle]/[rkey]', () => {
     };
     const resp = await callPut(DID, body);
     expect(resp.status).toBe(200);
-    const occRkey = vi
-      .mocked(putRecord)
-      .mock.calls.find((c) => c[1] === 'bio.lexicons.temp.v0-1.occurrence')
-      ?.at(2);
-    expect(occRkey).toBeTruthy();
+    const [occ] = putsTo(OCC_NSID);
+    expect(occ.rkey).toBeTruthy();
     // Identification reuses the occurrence's rkey (#13).
-    const newIdentUri = `at://${DID}/bio.lexicons.temp.v0-1.identification/${occRkey}`;
-    // Identification is now written via putRecord at the occurrence's rkey (#13).
-    expect(putRecord).toHaveBeenCalledWith(
-      DID,
-      'bio.lexicons.temp.v0-1.identification',
-      occRkey,
-      expect.objectContaining({ scientificName: 'Quercus agrifolia' }),
-    );
-    expect(putRecord).toHaveBeenCalledWith(
-      DID,
-      'bio.lexicons.temp.v0-1.occurrence',
-      occRkey,
-      expect.objectContaining({
-        acceptedIdentificationID: expect.objectContaining({ uri: newIdentUri }),
-      }),
-    );
+    const [ident] = putsTo(IDENT_NSID);
+    expect(ident).toMatchObject({
+      action: 'create',
+      rkey: occ.rkey,
+      record: expect.objectContaining({ scientificName: 'Quercus agrifolia' }),
+    });
+    expect(occ.record).toMatchObject({
+      acceptedIdentificationID: {
+        uri: `at://${DID}/${IDENT_NSID}/${occ.rkey}`,
+        cid: await recordCid(IDENT_NSID, ident.record),
+      },
+    });
+    expect(insertIdentification).toHaveBeenCalledOnce();
   });
 
   test('preserves an existing incidental omitted from the payload (#24)', async () => {
@@ -502,7 +589,7 @@ describe('PUT /api/surveys/[handle]/[rkey]', () => {
     const resp = await callPut(DID, body);
     expect(resp.status).toBe(200);
     expect(deleteOccurrenceByAtUri).not.toHaveBeenCalled();
-    expect(deleteRecord).not.toHaveBeenCalledWith(INC_URI);
+    expect(deletedUris()).not.toContain(INC_URI);
   });
 
   test('deletes an incidental named in deletedIncidentalUris (#24)', async () => {
@@ -517,18 +604,13 @@ describe('PUT /api/surveys/[handle]/[rkey]', () => {
     const resp = await callPut(DID, body);
     expect(resp.status).toBe(200);
     expect(deleteOccurrenceByAtUri).toHaveBeenCalledWith(INC_URI);
-    expect(deleteRecord).toHaveBeenCalledWith(INC_URI);
+    expect(deletedUris()).toContain(INC_URI);
   });
 
   test('creates new incidental occurrence with identification', async () => {
     vi.mocked(getSurveyDetailByHandleAndRkey).mockResolvedValue(
       FAKE_SURVEY as never,
     );
-    const newOccUri = `at://${DID}/bio.lexicons.temp.v0-1.occurrence/incOcc1`;
-    vi.mocked(createRecord).mockResolvedValueOnce({
-      uri: newOccUri,
-      cid: FAKE_CID,
-    });
     const body = {
       ...basePutBody,
       incidentals: [
@@ -543,33 +625,148 @@ describe('PUT /api/surveys/[handle]/[rkey]', () => {
     };
     const resp = await callPut(DID, body);
     expect(resp.status).toBe(200);
-    expect(createRecord).toHaveBeenCalledWith(
-      DID,
-      'bio.lexicons.temp.v0-1.occurrence',
-      expect.objectContaining({
+    const [occ] = putsTo(OCC_NSID);
+    expect(occ).toMatchObject({
+      action: 'create',
+      record: expect.objectContaining({
         eventID: SURVEY_URI,
         taxonID: 'https://www.inaturalist.org/taxa/47126',
         organismQuantity: '1',
+        acceptedIdentificationID: expect.anything(),
       }),
-    );
-    expect(putRecord).toHaveBeenCalledWith(
-      DID,
-      'bio.lexicons.temp.v0-1.identification',
-      'incOcc1',
-      expect.objectContaining({ scientificName: 'Quercus agrifolia' }),
-    );
-    expect(insertOccurrence).toHaveBeenCalledTimes(2); // initial + updated with acceptedIdentificationID
+    });
+    expect(putsTo(IDENT_NSID)).toEqual([
+      {
+        action: 'create',
+        collection: IDENT_NSID,
+        rkey: occ.rkey,
+        record: expect.objectContaining({
+          scientificName: 'Quercus agrifolia',
+          vernacularName: 'Coast Live Oak',
+        }),
+      },
+    ]);
+    // Written once, already naming its identification.
+    expect(insertOccurrence).toHaveBeenCalledOnce();
   });
 
   test('preserves original createdAt in updated survey record', async () => {
     const resp = await callPut(DID, basePutBody);
     expect(resp.status).toBe(200);
-    expect(putRecord).toHaveBeenCalledWith(
-      DID,
-      'bio.cuanto.survey',
-      RKEY,
+    expect(surveyRecord()).toEqual(
       expect.objectContaining({ createdAt: FAKE_SURVEY.record.createdAt }),
     );
+  });
+});
+
+describe('PUT /api/surveys/[handle]/[rkey] — atomic save (#116)', () => {
+  const MEDIA_URI = `at://${DID}/${MEDIA_NSID}/m1`;
+  const image = {
+    $type: 'blob',
+    ref: { $link: FAKE_CID },
+    mimeType: 'image/jpeg',
+    size: 1000,
+  };
+  const SURVEY = {
+    ...FAKE_SURVEY,
+    occurrences: [
+      {
+        ...FAKE_SURVEY_WITH_OCC.occurrences[0],
+        record: {
+          ...FAKE_SURVEY_WITH_OCC.occurrences[0].record,
+          media: [{ uri: MEDIA_URI, cid: FAKE_CID }],
+        },
+      },
+      ...FAKE_SURVEY_WITH_INCIDENTAL.occurrences,
+    ],
+  };
+  const body = {
+    ...basePutBody,
+    eventRemark: { body: 'Windy.' },
+    occurrences: [
+      {
+        atUri: OCC_URI,
+        surveyTargetUri: TARGET_URI,
+        organismQuantity: '4',
+        media: [],
+      },
+      {
+        surveyTargetUri: TARGET_URI,
+        organismQuantity: '1',
+        localId: 'new-occ',
+        media: [{ localId: 'p1', image }],
+      },
+    ],
+    deletedIncidentalUris: [INC_URI],
+  };
+
+  beforeEach(() => {
+    vi.mocked(getSurveyDetailByHandleAndRkey).mockResolvedValue(
+      SURVEY as never,
+    );
+  });
+
+  test('sends every write and delete of the edit in one applyWrites call', async () => {
+    const resp = await callPut(DID, body);
+    expect(resp.status).toBe(200);
+    expect(applyWrites).toHaveBeenCalledOnce();
+    expect(vi.mocked(applyWrites).mock.calls[0][0]).toBe(DID);
+    expect(writes().map((w) => `${w.action} ${w.collection}`)).toEqual([
+      'create bio.lexicons.temp.v0-1.remark',
+      `create ${MEDIA_NSID}`,
+      `update ${SURVEY_NSID}`,
+      `update ${OCC_NSID}`,
+      `create ${OCC_NSID}`,
+      `delete ${OCC_NSID}`,
+      `delete ${MEDIA_NSID}`,
+    ]);
+  });
+
+  test('indexes nothing and deletes nothing locally when the batch fails', async () => {
+    vi.mocked(applyWrites).mockRejectedValue(new Error('PDS down'));
+    await expect(callPut(DID, body)).rejects.toThrow('PDS down');
+
+    expect(insertSurvey).not.toHaveBeenCalled();
+    expect(insertOccurrence).not.toHaveBeenCalled();
+    expect(insertMedia).not.toHaveBeenCalled();
+    expect(deleteOccurrenceByAtUri).not.toHaveBeenCalled();
+    expect(deleteMediaByAtUri).not.toHaveBeenCalled();
+    expect(deleteRecord).not.toHaveBeenCalled();
+  });
+
+  test('maps a dead session on the commit to the sign-in prompt', async () => {
+    vi.mocked(applyWrites).mockRejectedValue(new PdsSessionExpiredError());
+    const resp = await callPut(DID, body);
+    expect(resp.status).toBe(401);
+    expect(insertSurvey).not.toHaveBeenCalled();
+  });
+
+  test('retries a save whose earlier attempt landed but whose response was lost', async () => {
+    // The new occurrence and photo the first attempt wrote are there; the
+    // deleted incidental and photo are gone.
+    vi.mocked(applyWrites).mockRejectedValueOnce(
+      new Error('There is already a value at key'),
+    );
+    vi.mocked(fetchAtRecord).mockImplementation(async (uri) =>
+      uri.endsWith('/inc1') || uri === MEDIA_URI
+        ? null
+        : { uri, cid: FAKE_CID, value: {} },
+    );
+    const resp = await callPut(DID, body);
+    expect(resp.status).toBe(200);
+    expect(applyWrites).toHaveBeenCalledTimes(2);
+    const retried = vi.mocked(applyWrites).mock.calls[1][1];
+    expect(retried.map((w) => w.action)).toEqual([
+      'update',
+      'update',
+      'update',
+      'update',
+      'update',
+    ]);
+    // A delete of a record already gone needs no PDS write, but the index
+    // still catches up.
+    expect(deleteOccurrenceByAtUri).toHaveBeenCalledWith(INC_URI);
+    expect(deleteMediaByAtUri).toHaveBeenCalledWith(MEDIA_URI);
   });
 });
 
@@ -590,10 +787,7 @@ describe('PUT /api/surveys/[handle]/[rkey] — location geometry', () => {
   test('persists a drawn bounding box as a bbox location entry', async () => {
     const resp = await callPut(DID, { ...basePutBody, gpsBbox: GPS_BBOX });
     expect(resp.status).toBe(200);
-    expect(putRecord).toHaveBeenCalledWith(
-      DID,
-      'bio.cuanto.survey',
-      RKEY,
+    expect(surveyRecord()).toEqual(
       expect.objectContaining({
         location: expect.objectContaining({
           locations: expect.arrayContaining([
@@ -622,10 +816,7 @@ describe('PUT /api/surveys/[handle]/[rkey] — location geometry', () => {
       track: { gpx: GPX_BLOB, source: 'uploaded' },
     });
     expect(resp.status).toBe(200);
-    expect(putRecord).toHaveBeenCalledWith(
-      DID,
-      'bio.cuanto.survey',
-      RKEY,
+    expect(surveyRecord()).toEqual(
       expect.objectContaining({
         track: expect.objectContaining({ source: 'uploaded' }),
       }),
@@ -640,10 +831,7 @@ describe('PUT /api/surveys/[handle]/[rkey] — location geometry', () => {
     } as never);
     const resp = await callPut(DID, basePutBody);
     expect(resp.status).toBe(200);
-    expect(putRecord).toHaveBeenCalledWith(
-      DID,
-      'bio.cuanto.survey',
-      RKEY,
+    expect(surveyRecord()).toEqual(
       expect.objectContaining({
         track: expect.objectContaining({ source: 'device' }),
       }),
@@ -658,24 +846,15 @@ describe('PUT /api/surveys/[handle]/[rkey] — location geometry', () => {
     } as never);
     const resp = await callPut(DID, { ...basePutBody, track: null });
     expect(resp.status).toBe(200);
-    const recordArg = vi
-      .mocked(putRecord)
-      .mock.calls.find((c) => c[1] === 'bio.cuanto.survey')?.[3] as {
-      track?: unknown;
-    };
-    expect(recordArg.track).toBeUndefined();
+    expect(surveyRecord().track).toBeUndefined();
   });
 });
 
 describe('PUT /api/surveys/[handle]/[rkey] — occurrence metadata', () => {
   const GPS_BBOX = { north: '38', south: '36', east: '-122', west: '-124' };
 
-  function occurrenceRecordFromPutRecord(): Record<string, unknown> {
-    return vi
-      .mocked(putRecord)
-      .mock.calls.find(
-        (c) => c[1] === 'bio.lexicons.temp.v0-1.occurrence',
-      )?.[3] as Record<string, unknown>;
+  function occurrenceRecordWritten(): Record<string, unknown> {
+    return putsTo(OCC_NSID)[0]?.record as Record<string, unknown>;
   }
 
   test('fills blank metadata on an existing occurrence from the survey', async () => {
@@ -692,7 +871,7 @@ describe('PUT /api/surveys/[handle]/[rkey] — occurrence metadata', () => {
     };
     const resp = await callPut(DID, body);
     expect(resp.status).toBe(200);
-    const occRecord = occurrenceRecordFromPutRecord();
+    const occRecord = occurrenceRecordWritten();
     expect(occRecord).toBeDefined();
     expect(occRecord.eventDate).toBe('2026-05-01');
     expect(occRecord.decimalLatitude).toBe('37.0000000');
@@ -734,7 +913,7 @@ describe('PUT /api/surveys/[handle]/[rkey] — occurrence metadata', () => {
     };
     const resp = await callPut(DID, body);
     expect(resp.status).toBe(200);
-    const occRecord = occurrenceRecordFromPutRecord();
+    const occRecord = occurrenceRecordWritten();
     expect(occRecord).toBeDefined();
     expect(occRecord.eventDate).toBe('1999-01-01');
     expect(occRecord.decimalLatitude).toBe('1.1111111');
@@ -762,7 +941,11 @@ describe('PUT /api/surveys/[handle]/[rkey] — occurrence metadata', () => {
     };
     const resp = await callPut(DID, body);
     expect(resp.status).toBe(200);
-    const occRecord = occurrenceRecordFromPutRecord();
+    expect(putsTo(OCC_NSID)[0]).toMatchObject({
+      action: 'update',
+      rkey: 'inc1',
+    });
+    const occRecord = occurrenceRecordWritten();
     expect(occRecord).toBeDefined();
     expect(occRecord.eventDate).toBe('2026-05-01');
     expect(occRecord.decimalLatitude).toBe('37.0000000');
@@ -860,31 +1043,22 @@ describe('PUT /api/surveys/[handle]/[rkey] — occurrence media', () => {
   };
 
   beforeEach(() => {
-    vi.clearAllMocks();
     vi.mocked(getSurveyDetailByHandleAndRkey).mockResolvedValue(
       SURVEY_WITH_MEDIA as never,
     );
-    vi.mocked(getSurveyOwnerDid).mockResolvedValue(DID);
-    vi.mocked(putRecord).mockImplementation(async (did, collection, rkey) => ({
-      uri: `at://${did}/${collection}/${rkey}`,
-      cid: FAKE_CID,
-    }));
   });
 
   function occurrenceRecord(rkey = 'occ1') {
-    const call = vi
-      .mocked(putRecord)
-      .mock.calls.find(
-        ([, c, r]) => String(c).endsWith('.occurrence') && r === rkey,
-      );
-    return call?.[3] as { media?: unknown[] } | undefined;
+    return putsTo(OCC_NSID).find((w) => w.rkey === rkey)?.record as
+      | { media?: unknown[] }
+      | undefined;
   }
 
   test('preserves media when the payload does not mention it', async () => {
     const resp = await callPut(DID, { ...basePutBody, occurrences: [baseOcc] });
     expect(resp.status).toBe(200);
     expect(occurrenceRecord()?.media).toEqual([REF]);
-    expect(deleteRecord).not.toHaveBeenCalled();
+    expect(deletedUris()).toEqual([]);
   });
 
   test('treats a null media list like an omitted one', async () => {
@@ -894,7 +1068,7 @@ describe('PUT /api/surveys/[handle]/[rkey] — occurrence media', () => {
     });
     expect(resp.status).toBe(200);
     expect(occurrenceRecord()?.media).toEqual([REF]);
-    expect(deleteRecord).not.toHaveBeenCalled();
+    expect(deletedUris()).toEqual([]);
   });
 
   test('a kept photo keeps the CID the occurrence already names', async () => {
@@ -905,34 +1079,40 @@ describe('PUT /api/surveys/[handle]/[rkey] — occurrence media', () => {
     expect(occurrenceRecord()?.media).toEqual([REF]);
   });
 
-  test('appends a new photo, writing its record first', async () => {
+  test('appends a new photo, writing its record ahead of the occurrence', async () => {
     await callPut(DID, {
       ...basePutBody,
       occurrences: [{ ...baseOcc, media: [REF, { localId: 'new', image }] }],
     });
-    const media = occurrenceRecord()?.media as { uri: string }[];
+    const media = occurrenceRecord()?.media as { uri: string; cid: string }[];
     expect(media).toHaveLength(2);
     expect(media[0]).toEqual(REF);
-    expect(media[1].uri).toContain('.media/');
-    const collections = vi.mocked(putRecord).mock.calls.map(([, c]) => c);
-    expect(
-      collections.findIndex((c) => String(c).endsWith('.media')),
-    ).toBeLessThan(
-      collections.findIndex((c) => String(c).endsWith('.occurrence')),
+    const [created] = putsTo(MEDIA_NSID);
+    expect(media[1]).toEqual({
+      uri: `at://${DID}/${MEDIA_NSID}/${created.rkey}`,
+      cid: await recordCid(MEDIA_NSID, created.record),
+    });
+    const collections = writes().map((w) => w.collection);
+    expect(collections.indexOf(MEDIA_NSID)).toBeLessThan(
+      collections.indexOf(OCC_NSID),
     );
   });
 
-  test('deletes a removed photo after the occurrence stops naming it', async () => {
+  test('deletes a removed photo in the same batch, after the occurrence stops naming it', async () => {
     await callPut(DID, {
       ...basePutBody,
       occurrences: [{ ...baseOcc, media: [] }],
     });
     expect(occurrenceRecord()?.media).toBeUndefined();
-    expect(deleteRecord).toHaveBeenCalledWith(MEDIA_URI);
-    const putOrder = vi.mocked(putRecord).mock.invocationCallOrder.at(-1) ?? 0;
-    expect(vi.mocked(deleteRecord).mock.invocationCallOrder[0]).toBeGreaterThan(
-      putOrder,
+    expect(applyWrites).toHaveBeenCalledOnce();
+    const all = writes();
+    const occAt = all.findIndex((w) => w.collection === OCC_NSID);
+    const deleteAt = all.findIndex(
+      (w) => w.action === 'delete' && w.collection === MEDIA_NSID,
     );
+    expect(deleteAt).toBeGreaterThan(occAt);
+    expect(deletedUris()).toEqual([MEDIA_URI]);
+    expect(deleteMediaByAtUri).toHaveBeenCalledWith(MEDIA_URI);
   });
 
   test('refuses to attach a media ref the occurrence does not already have', async () => {
@@ -951,6 +1131,7 @@ describe('PUT /api/surveys/[handle]/[rkey] — occurrence media', () => {
       ],
     });
     expect(resp.status).toBe(422);
+    expect(applyWrites).not.toHaveBeenCalled();
   });
 
   test('a retried PUT reuses the keys of a new occurrence and its photo', async () => {
@@ -969,17 +1150,14 @@ describe('PUT /api/surveys/[handle]/[rkey] — occurrence media', () => {
     await callPut(DID, body);
     await callPut(DID, body);
 
-    const keys = (suffix: string) =>
-      vi
-        .mocked(putRecord)
-        .mock.calls.filter(
-          ([, c, r]) => String(c).endsWith(suffix) && r !== 'occ1',
-        )
-        .map(([, , r]) => r);
-    expect(keys('.occurrence').length).toBeGreaterThan(1);
-    expect(new Set(keys('.occurrence')).size).toBe(1);
-    expect(keys('.media')).toHaveLength(2);
-    expect(new Set(keys('.media')).size).toBe(1);
+    const keys = (collection: string) =>
+      putsTo(collection)
+        .filter((w) => w.rkey !== 'occ1')
+        .map((w) => w.rkey);
+    expect(keys(OCC_NSID)).toHaveLength(2);
+    expect(new Set(keys(OCC_NSID)).size).toBe(1);
+    expect(keys(MEDIA_NSID)).toHaveLength(2);
+    expect(new Set(keys(MEDIA_NSID)).size).toBe(1);
   });
 
   test('a new occurrence can carry photos', async () => {
@@ -994,13 +1172,9 @@ describe('PUT /api/surveys/[handle]/[rkey] — occurrence media', () => {
         },
       ],
     });
-    const created = vi
-      .mocked(putRecord)
-      .mock.calls.filter(
-        ([, c, r]) => String(c).endsWith('.occurrence') && r !== 'occ1',
-      );
+    const created = putsTo(OCC_NSID).filter((w) => w.rkey !== 'occ1');
     expect(created).toHaveLength(1);
-    expect((created[0][3] as { media: unknown[] }).media).toHaveLength(1);
+    expect((created[0].record as { media: unknown[] }).media).toHaveLength(1);
   });
 
   test('deleting an occurrence also deletes its media, after the occurrence', async () => {
@@ -1009,10 +1183,7 @@ describe('PUT /api/surveys/[handle]/[rkey] — occurrence media', () => {
       occurrences: [],
       deletedOccurrenceUris: [OCC_URI],
     });
-    expect(vi.mocked(deleteRecord).mock.calls.map(([u]) => u)).toEqual([
-      OCC_URI,
-      MEDIA_URI,
-    ]);
+    expect(deletedUris()).toEqual([OCC_URI, MEDIA_URI]);
   });
 
   test('never deletes media in another repo', async () => {
@@ -1037,9 +1208,7 @@ describe('PUT /api/surveys/[handle]/[rkey] — occurrence media', () => {
       occurrences: [],
       deletedOccurrenceUris: [OCC_URI],
     });
-    expect(vi.mocked(deleteRecord).mock.calls.map(([u]) => u)).toEqual([
-      OCC_URI,
-    ]);
+    expect(deletedUris()).toEqual([OCC_URI]);
   });
 
   test('deleting a survey with its occurrences deletes their media', async () => {

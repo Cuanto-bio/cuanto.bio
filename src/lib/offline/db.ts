@@ -108,7 +108,7 @@ export interface CachedSurvey extends Survey {
 export interface PendingSurvey {
   id?: number;
   // Client-generated TID used as the survey record's rkey, so a timed-out POST
-  // can be retried idempotently (the server putRecords this key instead of
+  // can be retried idempotently (the server writes this key instead of
   // creating a fresh one each time). Set at creation; lazy-migrated for older
   // rows in migratePendingSurvey.
   surveyRkey: string;

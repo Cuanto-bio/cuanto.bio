@@ -27,21 +27,21 @@ import {
   getProtocolTargetsByUri,
   getSurveysByDid,
   groupOccurrencesBySurvey,
-  insertOccurrence,
   insertSurvey,
   toSurveyResponse,
 } from '$lib/server/db/surveys';
 import logger from '$lib/server/logger';
 import { materializeSurveyTargets } from '$lib/server/materialize-targets';
-import { PdsSessionExpiredError, putRecord } from '$lib/server/pds';
+import { PdsSessionExpiredError } from '$lib/server/pds';
 import { pdsAuthErrorResponse } from '$lib/server/pds-error-response';
 import {
-  attachIdentificationToOccurrence,
+  planOccurrence,
+  planOccurrenceMedia,
+  planRemark,
   remarkLicenseResolver,
-  writeOccurrenceMedia,
-  writeRemark,
 } from '$lib/server/survey-records';
 import { eventDateIsInFuture } from '$lib/server/survey-validation';
+import { SurveyWritePlan } from '$lib/server/survey-write-plan';
 import type { IncidentalInput } from '$lib/surveys';
 import { surveyTargetUriFor } from '$lib/surveyTargets';
 import { deterministicTid, occurrenceRkey } from '$lib/tid';
@@ -148,11 +148,11 @@ async function fetchProtocolRecords(body: SurveyInput) {
   return { protocol, taxonScopeMap };
 }
 
-async function createSurvey(
+async function planSurvey(
+  plan: SurveyWritePlan,
   protocol: ProtocolRow,
   body: SurveyInput,
   location: AtgeoPlace,
-  did: string,
   eventRemarksID: string | null,
 ) {
   const surveyRecord = Survey.$build({
@@ -181,61 +181,59 @@ async function createSurvey(
       : {}),
   });
 
-  // putRecord (not createRecord) at the client-chosen rkey so a retried POST
-  // overwrites the same record instead of creating a duplicate (#13).
-  let surveyUri: string;
-  try {
-    ({ uri: surveyUri } = await putRecord(
-      did,
-      Survey.$nsid,
-      body.surveyRkey,
-      surveyRecord,
-    ));
-  } catch (err) {
-    if (err instanceof PdsSessionExpiredError) throw err;
-    throw error(502, `PDS error: ${String(err)}`);
-  }
-
-  await insertSurvey(did, body.surveyRkey, surveyRecord, surveyUri);
-
+  // At the client-chosen rkey so a retried POST lands on the same record
+  // instead of creating a duplicate (#13).
+  const { did } = plan;
+  const { uri: surveyUri } = await plan.put(
+    Survey.$nsid,
+    body.surveyRkey,
+    surveyRecord,
+    {
+      exists: false,
+      index: (ref) => insertSurvey(did, body.surveyRkey, surveyRecord, ref.uri),
+    },
+  );
   return surveyUri;
 }
 
-async function createOccurrence(
+async function planNewOccurrence(
+  plan: SurveyWritePlan,
   inputOcc: OccurrenceInput,
   surveyUri: string,
   surveyRkey: string,
-  did: string,
   occMeta: OccurrenceMetadata,
   licenseFor: (picked?: string) => Promise<string>,
+  taxonScope: TaxonScope | undefined,
 ) {
-  // Deterministic rkey so a retried POST reuses it and putRecord overwrites
-  // instead of duplicating the occurrence (#13). A target can have several
-  // occurrences, so the seed includes the client's id for all but the one
-  // without media, whose seed stays stable per survey + target.
+  const { did } = plan;
+  // Deterministic rkey so a retried POST lands on the same record instead of
+  // duplicating the occurrence (#13). A target can have several occurrences,
+  // so the seed includes the client's id for all but the one without media,
+  // whose seed stays stable per survey + target.
   const occRkey = occurrenceRkey(
     surveyRkey,
     inputOcc.surveyTargetUri,
     inputOcc.localId,
   );
 
-  // As with the survey's remark, write this first so the occurrence never
-  // points at a record that does not exist. Knowing the rkey up front means
-  // both AT-URIs are known before either write.
+  // As with the survey's remark, this goes in the same batch so the
+  // occurrence never points at a record that does not exist. Knowing the rkey
+  // up front means both AT-URIs are known before either write.
   const remarkBody = inputOcc.remark?.body.trim();
   const occurrenceRemarksID = remarkBody
-    ? await writeRemark(
-        did,
+    ? await planRemark(
+        plan,
         'occurrenceRemarks',
         occRkey,
         `at://${did}/${Occurrence.$nsid}/${occRkey}`,
         remarkBody,
         await licenseFor(inputOcc.remark?.license),
+        false,
       )
     : null;
 
-  const media = await writeOccurrenceMedia(
-    did,
+  const media = await planOccurrenceMedia(
+    plan,
     surveyRkey,
     inputOcc.media ?? [],
   );
@@ -257,23 +255,20 @@ async function createOccurrence(
       : {}),
     ...(media.length > 0 ? { media } : {}),
   });
-  const { uri: occUri, cid: occCid } = await putRecord(
-    did,
-    Occurrence.$nsid,
-    occRkey,
-    occurrenceRecord,
-  );
-  await insertOccurrence(did, occRkey, occurrenceRecord, occUri);
-
-  return { occUri, occCid, occRkey, occurrenceRecord };
+  // If the target has a taxon scope, this also writes an Identification and
+  // marks it the occurrence's accepted one.
+  await planOccurrence(plan, occRkey, occurrenceRecord, {
+    exists: false,
+    taxonScope,
+  });
 }
 
-async function createIncidentalOccurrence(
+async function planIncidentalOccurrence(
+  plan: SurveyWritePlan,
   input: IncidentalInput,
   index: number,
   surveyUri: string,
   surveyRkey: string,
-  did: string,
   occMeta: OccurrenceMetadata,
 ) {
   const occurrenceRecord = Occurrence.$build({
@@ -285,18 +280,16 @@ async function createIncidentalOccurrence(
   });
   // Incidentals have no unique target, so seed the deterministic rkey with the
   // incidental's stable position in the (unchanging) pending survey. A retry of
-  // the same survey reuses the same rkey and putRecord overwrites (#13).
+  // the same survey reuses the same rkey and lands on the same record (#13).
   const occRkey = deterministicTid(
     `${surveyRkey}/incidental/${index}/${input.taxonID}`,
   );
-  const { uri: occUri, cid: occCid } = await putRecord(
-    did,
-    Occurrence.$nsid,
-    occRkey,
-    occurrenceRecord,
-  );
-  await insertOccurrence(did, occRkey, occurrenceRecord, occUri);
-  return { occUri, occCid, occRkey, occurrenceRecord };
+  // taxonID was validated by the caller; cast bridges string → branded
+  // l.UriString
+  await planOccurrence(plan, occRkey, occurrenceRecord, {
+    exists: false,
+    taxonScope: input as TaxonScope,
+  });
 }
 
 export const POST: RequestHandler = async ({ request, locals }) => {
@@ -414,28 +407,34 @@ async function postSurvey(request: Request, did: string) {
     gpsBbox: body.gpsBbox,
   });
 
-  // Write the remark first so the survey never points at a record that does
-  // not exist: the lexicon treats the forward reference as authoritative. Both
-  // AT-URIs are known up front because the rkey is client-chosen and the remark
-  // reuses it, so this needs no follow-up write to link them.
+  // Every record goes to the PDS in one applyWrites call (#116), so a failure
+  // leaves nothing behind for a retry to duplicate, and is indexed only once
+  // the PDS has it.
+  const plan = new SurveyWritePlan(did);
+
+  // The remark goes in the same batch as the survey, so the survey never
+  // points at a record that does not exist: the lexicon treats the forward
+  // reference as authoritative. Both AT-URIs are known up front because the
+  // rkey is client-chosen and the remark reuses it.
   const licenseFor = remarkLicenseResolver(did);
   const remarkBody = body.eventRemark?.body.trim();
   const eventRemarksID = remarkBody
-    ? await writeRemark(
-        did,
+    ? await planRemark(
+        plan,
         'eventRemarks',
         body.surveyRkey,
         `at://${did}/${Survey.$nsid}/${body.surveyRkey}`,
         remarkBody,
         await licenseFor(body.eventRemark?.license),
+        false,
       )
     : null;
 
-  const surveyUri = await createSurvey(
+  const surveyUri = await planSurvey(
+    plan,
     protocol,
     body,
     location,
-    did,
     eventRemarksID,
   );
 
@@ -444,29 +443,15 @@ async function postSurvey(request: Request, did: string) {
     if (!input.organismQuantity || Number(input.organismQuantity) <= 0)
       continue;
 
-    const { occUri, occCid, occRkey, occurrenceRecord } =
-      await createOccurrence(
-        input,
-        surveyUri,
-        body.surveyRkey,
-        did,
-        occMeta,
-        licenseFor,
-      );
-
-    // If target has taxon scope, create an Identification and update the Occurrence
-    // to indicate that this is the Occurrence user's accepted ident
-    const taxonScope = taxonScopeMap.get(input.surveyTargetUri);
-    if (taxonScope) {
-      await attachIdentificationToOccurrence(
-        did,
-        occUri,
-        occCid,
-        occRkey,
-        occurrenceRecord,
-        taxonScope,
-      );
-    }
+    await planNewOccurrence(
+      plan,
+      input,
+      surveyUri,
+      body.surveyRkey,
+      occMeta,
+      licenseFor,
+      taxonScopeMap.get(input.surveyTargetUri),
+    );
   }
 
   // Validate all incidentals before creating any incidental records
@@ -478,26 +463,21 @@ async function postSurvey(request: Request, did: string) {
 
   const incidentals = body.incidentals ?? [];
   for (let i = 0; i < incidentals.length; i++) {
-    const incidental = incidentals[i];
-    const { occUri, occCid, occRkey, occurrenceRecord } =
-      await createIncidentalOccurrence(
-        incidental,
-        i,
-        surveyUri,
-        body.surveyRkey,
-        did,
-        occMeta,
-      );
-
-    // taxonID validated above; cast bridges string → branded l.UriString
-    await attachIdentificationToOccurrence(
-      did,
-      occUri,
-      occCid,
-      occRkey,
-      occurrenceRecord,
-      incidental as TaxonScope,
+    await planIncidentalOccurrence(
+      plan,
+      incidentals[i],
+      i,
+      surveyUri,
+      body.surveyRkey,
+      occMeta,
     );
+  }
+
+  try {
+    await plan.commit();
+  } catch (err) {
+    if (err instanceof PdsSessionExpiredError) throw err;
+    throw error(502, `PDS error: ${String(err)}`);
   }
 
   const [user] = await sql<{ handle: string }[]>`

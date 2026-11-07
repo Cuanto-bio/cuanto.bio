@@ -1,4 +1,5 @@
 import type { l } from '@atproto/lex';
+import { didFromAtUri } from '$lib/atUri';
 import type { TaxonScope } from '$lib/lexicons/bio/cuanto/protocolTarget.defs';
 import * as Identification from '$lib/lexicons/bio/lexicons/temp/v0-1/identification';
 import * as Media from '$lib/lexicons/bio/lexicons/temp/v0-1/media';
@@ -10,32 +11,61 @@ import {
   type RemarkLicense,
 } from '$lib/licenses';
 import { DEFAULT_MEDIA_LICENSE, isMediaRef, type MediaInput } from '$lib/media';
-import { insertIdentification } from '$lib/server/db/identifications';
+import {
+  deleteIdentificationsByOccurrenceUris,
+  insertIdentification,
+} from '$lib/server/db/identifications';
 import { deleteMediaByAtUri, insertMedia } from '$lib/server/db/media';
 import { deleteRemarkByAtUri, insertRemark } from '$lib/server/db/remarks';
-import { insertOccurrence } from '$lib/server/db/surveys';
+import {
+  deleteOccurrenceByAtUri,
+  insertOccurrence,
+} from '$lib/server/db/surveys';
 import { getDefaultRemarkLicense } from '$lib/server/db/users';
 import logger from '$lib/server/logger';
-import {
-  deleteRecord,
-  PdsSessionExpiredError,
-  putRecord,
-} from '$lib/server/pds';
+import { deleteRecord, PdsSessionExpiredError } from '$lib/server/pds';
 import { deterministicTid } from '$lib/tid';
+import { recordCid } from './record-cid';
+import type { SurveyWritePlan } from './survey-write-plan';
 
 const log = logger.child({ component: 'survey-records' });
 
-async function createIdentification(
-  occUri: string,
-  occCid: string,
-  occRkey: string,
-  taxonScope: TaxonScope,
-  did: string,
-) {
+type OccurrenceRecord = ReturnType<typeof Occurrence.$build>;
+
+/**
+ * Queues an occurrence and, when its target names a taxon, the identification
+ * it accepts, onto `plan`.
+ *
+ * The identification takes the occurrence's (stable) rkey, a different
+ * collection so no key collision, so a retried save lands on the same record
+ * instead of a duplicate (#13). The two name each other by strong ref, which no
+ * pair of records can both get right: the identification names the occurrence
+ * as it was before it named the identification back.
+ *
+ * `exists` says whether the occurrence is already on the PDS. A new
+ * occurrence's identification is new too.
+ */
+export async function planOccurrence(
+  plan: SurveyWritePlan,
+  rkey: string,
+  record: OccurrenceRecord,
+  opts: { exists: boolean; taxonScope?: TaxonScope },
+): Promise<void> {
+  const { did } = plan;
+  const uri = `at://${did}/${Occurrence.$nsid}/${rkey}`;
+  const { taxonScope } = opts;
+  if (!taxonScope) {
+    await plan.put(Occurrence.$nsid, rkey, record, {
+      exists: opts.exists,
+      index: () => insertOccurrence(did, rkey, record, uri),
+    });
+    return;
+  }
+
   const identRecord = Identification.$build({
     occurrence: {
-      uri: occUri as l.AtUriString,
-      cid: occCid as l.CidString,
+      uri: uri as l.AtUriString,
+      cid: (await recordCid(Occurrence.$nsid, record)) as l.CidString,
     },
     scientificName: taxonScope.scientificName,
     taxonRank: taxonScope.taxonRank,
@@ -47,52 +77,55 @@ async function createIdentification(
       ? { vernacularName: taxonScope.vernacularName }
       : {}),
   });
-  // Reuse the occurrence's (stable) rkey for its 1:1 identification — a
-  // different collection, so no key collision — and putRecord so a retried
-  // survey POST overwrites instead of creating a duplicate identification (#13).
-  const { uri: identUri, cid: identCid } = await putRecord(
-    did,
-    Identification.$nsid,
-    occRkey,
-    identRecord,
-  );
-  await insertIdentification(did, occRkey, identRecord, identUri);
-  return { uri: identUri, cid: identCid };
-}
-
-// Creates an identification for an occurrence and updates the occurrence record
-// to reference it via acceptedIdentificationID. Failures are non-fatal: if
-// identification creation fails the occurrence is preserved without one.
-export async function attachIdentificationToOccurrence(
-  did: string,
-  occUri: string,
-  occCid: string,
-  occRkey: string,
-  occRecord: ReturnType<typeof Occurrence.$build>,
-  taxonScope: TaxonScope,
-): Promise<void> {
-  let ident: { uri: string; cid: string } | undefined;
-  try {
-    ident = await createIdentification(
-      occUri,
-      occCid,
-      occRkey,
-      taxonScope,
-      did,
-    );
-  } catch (err) {
-    log.error({ err, occUri }, 'Failed to create identification');
-    return;
-  }
-  const updatedOcc = {
-    ...occRecord,
+  const withIdent = {
+    ...record,
     acceptedIdentificationID: {
-      uri: ident.uri as l.AtUriString,
-      cid: ident.cid as l.CidString,
+      uri: `at://${did}/${Identification.$nsid}/${rkey}` as l.AtUriString,
+      cid: (await recordCid(Identification.$nsid, identRecord)) as l.CidString,
     },
   };
-  await putRecord(did, Occurrence.$type, occRkey, updatedOcc);
-  await insertOccurrence(did, occRkey, updatedOcc, occUri);
+  // The occurrence is queued first so it is indexed first: an identification
+  // row references its occurrence's.
+  await plan.put(Occurrence.$nsid, rkey, withIdent, {
+    exists: opts.exists,
+    index: () => insertOccurrence(did, rkey, withIdent, uri),
+  });
+  await plan.put(Identification.$nsid, rkey, identRecord, {
+    exists: opts.exists,
+    index: (ref) => insertIdentification(did, rkey, identRecord, ref.uri),
+  });
+}
+
+/**
+ * Queues deleting an occurrence along with the records that exist only for
+ * it: its identifications, its remark, and its photos. A remark or photo
+ * nothing references fills no term, so keeping one would only leave an
+ * orphan. An identification in another user's repo is theirs and is left
+ * alone, though its index row goes with the occurrence's.
+ */
+export function planDeleteOccurrence(
+  plan: SurveyWritePlan,
+  uri: string,
+  related: {
+    identificationUris: string[];
+    remarkUri?: string;
+    mediaUris?: string[];
+  },
+): void {
+  // Identification rows reference the occurrence's, so they go first.
+  plan.delete(uri, {
+    index: async () => {
+      await deleteIdentificationsByOccurrenceUris([uri]);
+      await deleteOccurrenceByAtUri(uri);
+    },
+  });
+  for (const identUri of related.identificationUris) {
+    if (didFromAtUri(identUri) === plan.did) plan.delete(identUri);
+  }
+  if (related.remarkUri) planDeleteRemark(plan, related.remarkUri);
+  for (const mediaUri of related.mediaUris ?? []) {
+    planDeleteMedia(plan, mediaUri);
+  }
 }
 
 // Resolves the account default license to stamp onto a remark whose surveyor
@@ -127,50 +160,53 @@ export function remarkLicenseResolver(
 }
 
 /**
- * Writes the bio.lexicons.temp.v0-1.remark record filling `dwcTerm` on
+ * Queues the bio.lexicons.temp.v0-1.remark record filling `dwcTerm` on
  * `subjectUri` (a survey's eventRemarks or an occurrence's occurrenceRemarks),
  * and returns its AT-URI for the caller to set as the subject's forward
- * reference (eventRemarksID, occurrenceRemarksID). Call this *before* writing
- * the subject so it never points at a record that does not exist; the lexicon
- * treats that forward reference as authoritative.
+ * reference (eventRemarksID, occurrenceRemarksID). The remark is written in the
+ * same batch as its subject, so the subject never names a record that does not
+ * exist; the lexicon treats that forward reference as authoritative.
  *
  * `rkey` is normally the subject's own rkey, as an identification reuses its
- * occurrence's: a different collection, so no key collision, and putRecord at a
- * stable key means a retried survey POST overwrites instead of creating a
- * second remark (#13).
- *
- * Returns null when the write fails for an ordinary reason, so a lost remark
- * never costs the surveyor the survey (same bargain as an identification that
- * fails to attach to its occurrence). Auth failures are the exception and
- * propagate: the remark would otherwise vanish with no explanation on exactly the
- * sessions that predate the remark collection joining our OAuth scope.
+ * occurrence's: a different collection, so no key collision, and a stable key
+ * means a retried survey POST lands on the same remark instead of creating a
+ * second one (#13). `exists` says whether the remark is already on the PDS.
  *
  * `license` comes from remarkLicenseResolver. Callers validate a picked one
  * with validateRemark, which also admits a license the remark already had.
  */
-export async function writeRemark(
-  did: string,
+export async function planRemark(
+  plan: SurveyWritePlan,
   dwcTerm: 'eventRemarks' | 'occurrenceRemarks',
   rkey: string,
   subjectUri: string,
   body: string,
   license: string,
-): Promise<string | null> {
+  exists: boolean,
+): Promise<string> {
   const record = Remark.$build({
     subject: subjectUri as l.AtUriString,
     dwcTerm,
     body,
     license,
   });
-  try {
-    const { uri } = await putRecord(did, Remark.$nsid, rkey, record);
-    await insertRemark(did, rkey, record, uri);
-    return uri;
-  } catch (err) {
-    if (err instanceof PdsSessionExpiredError) throw err;
-    log.error({ err, subjectUri, dwcTerm }, 'Failed to write remark');
-    return null;
-  }
+  const { did } = plan;
+  const { uri } = await plan.put(Remark.$nsid, rkey, record, {
+    exists,
+    index: (ref) => insertRemark(did, rkey, record, ref.uri),
+  });
+  return uri;
+}
+
+/**
+ * Queues deleting a remark. The caller is responsible for also clearing the
+ * forward reference on its subject in the same plan.
+ */
+export function planDeleteRemark(
+  plan: SurveyWritePlan,
+  remarkUri: string,
+): void {
+  plan.delete(remarkUri, { index: () => deleteRemarkByAtUri(remarkUri) });
 }
 
 /**
@@ -191,21 +227,21 @@ export async function deleteRemark(remarkUri: string): Promise<void> {
 }
 
 /**
- * Writes the media records for an occurrence's photos and returns the strong
+ * Queues the media records for an occurrence's photos and returns the strong
  * refs for the occurrence, in order. Refs to existing records pass through.
  *
- * Call this before writing the occurrence so it never names a record that does
- * not exist. Unlike a remark, a failure here is left to propagate: the photo is
- * the point of the occurrence, and a queued survey can simply retry.
+ * The records go in the same batch as the occurrence, so it never names a
+ * record that does not exist.
  *
  * Each record's key derives from the photo's localId, so a retried create or
- * edit overwrites it instead of leaving a second one (#13).
+ * edit lands on it instead of leaving a second one (#13).
  */
-export async function writeOccurrenceMedia(
-  did: string,
+export async function planOccurrenceMedia(
+  plan: SurveyWritePlan,
   surveyRkey: string,
   media: MediaInput[],
 ): Promise<{ uri: l.AtUriString; cid: l.CidString }[]> {
+  const { did } = plan;
   const refs: { uri: l.AtUriString; cid: l.CidString }[] = [];
   for (const input of media) {
     if (isMediaRef(input)) {
@@ -222,11 +258,22 @@ export async function writeOccurrenceMedia(
       ...(input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}),
       license: DEFAULT_MEDIA_LICENSE,
     });
-    const { uri, cid } = await putRecord(did, Media.$nsid, rkey, record);
-    await insertMedia(did, rkey, record, uri, cid);
+    const { uri, cid } = await plan.put(Media.$nsid, rkey, record, {
+      exists: false,
+      index: (ref) => insertMedia(did, rkey, record, ref.uri, ref.cid),
+    });
     refs.push({ uri: uri as l.AtUriString, cid: cid as l.CidString });
   }
   return refs;
+}
+
+/**
+ * Queues deleting a media record. As with planDeleteRemark, the caller is
+ * responsible for clearing the reference to it in the same plan. The image
+ * blob is the PDS's to collect once no record references it.
+ */
+export function planDeleteMedia(plan: SurveyWritePlan, mediaUri: string): void {
+  plan.delete(mediaUri, { index: () => deleteMediaByAtUri(mediaUri) });
 }
 
 /**

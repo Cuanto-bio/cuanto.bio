@@ -1,23 +1,21 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
-vi.mock('$lib/server/pds', () => {
-  class PdsSessionExpiredError extends Error {
-    constructor() {
-      super('PDS session expired');
-    }
-  }
-  class PdsScopeInsufficientError extends PdsSessionExpiredError {}
+vi.mock('$lib/server/pds', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('$lib/server/pds')>();
   return {
-    createRecord: vi.fn(),
-    putRecord: vi.fn(),
-    PdsSessionExpiredError,
-    PdsScopeInsufficientError,
+    MAX_WRITES_PER_CALL: actual.MAX_WRITES_PER_CALL,
+    PdsSessionExpiredError: actual.PdsSessionExpiredError,
+    PdsScopeInsufficientError: actual.PdsScopeInsufficientError,
+    applyWrites: vi.fn(),
+    deleteRecord: vi.fn(),
+    fetchAtRecord: vi.fn(),
   };
 });
 
 vi.mock('$lib/server/db/surveys', () => ({
   insertSurvey: vi.fn(),
   insertOccurrence: vi.fn(),
+  deleteOccurrenceByAtUri: vi.fn(),
   getSurveysByDid: vi.fn(),
   getOccurrencesForSurveys: vi.fn(),
   getProtocolTargetsByUri: vi.fn().mockResolvedValue([]),
@@ -28,12 +26,19 @@ vi.mock('$lib/server/db/surveys', () => ({
 
 vi.mock('$lib/server/db/identifications', () => ({
   insertIdentification: vi.fn(),
+  deleteIdentificationsByOccurrenceUris: vi.fn(),
   getIdentificationsForOccurrences: vi.fn(),
 }));
 
 vi.mock('$lib/server/db/remarks', () => ({
   insertRemark: vi.fn(),
   deleteRemarkByAtUri: vi.fn(),
+}));
+
+vi.mock('$lib/server/db/media', () => ({
+  attachMedia: vi.fn((surveys) => Promise.resolve(surveys)),
+  insertMedia: vi.fn(),
+  deleteMediaByAtUri: vi.fn(),
 }));
 
 vi.mock('$lib/server/db/users', () => ({
@@ -46,6 +51,12 @@ vi.mock('$lib/server/db/survey-protocols', () => ({
 
 vi.mock('$lib/server/materialize-targets', () => ({
   materializeSurveyTargets: vi.fn(),
+}));
+
+vi.mock('$lib/server/logger', () => ({
+  default: {
+    child: () => ({ error: vi.fn(), warn: vi.fn(), info: vi.fn() }),
+  },
 }));
 
 vi.mock('$lib/server/db', () => {
@@ -65,10 +76,12 @@ import {
   getIdentificationsForOccurrences,
   insertIdentification,
 } from '$lib/server/db/identifications';
+import { insertMedia } from '$lib/server/db/media';
 import { insertRemark } from '$lib/server/db/remarks';
 import { getProtocolByUri } from '$lib/server/db/survey-protocols';
 import {
   getOccurrencesForSurveys,
+  getProtocolTargetsByUri,
   getSurveysByDid,
   groupOccurrencesBySurvey,
   insertOccurrence,
@@ -77,15 +90,22 @@ import {
 } from '$lib/server/db/surveys';
 import { getDefaultRemarkLicense } from '$lib/server/db/users';
 import {
-  createRecord,
+  applyWrites,
+  fetchAtRecord,
   PdsScopeInsufficientError,
   PdsSessionExpiredError,
-  putRecord,
+  type RepoWrite,
 } from '$lib/server/pds';
+import { recordCid } from '$lib/server/record-cid';
 import { GET, POST } from './+server';
 
 const FAKE_CID = 'bafyreids4hmf6hmplkmcvjn57gqxq3gj2lspkutktkj4w53hnnqavtcr34';
 const DID = 'did:test:surveys-spec';
+const SURVEY_NSID = 'bio.cuanto.survey';
+const OCC_NSID = 'bio.lexicons.temp.v0-1.occurrence';
+const IDENT_NSID = 'bio.lexicons.temp.v0-1.identification';
+const REMARK_NSID = 'bio.lexicons.temp.v0-1.remark';
+const MEDIA_NSID = 'bio.lexicons.temp.v0-1.media';
 
 const protocol = {
   at_uri: `at://${DID}/bio.cuanto.surveyProtocol/proto1`,
@@ -132,17 +152,42 @@ async function callPost(args: Parameters<typeof POST>[0]): Promise<Response> {
   }
 }
 
+type PutWrite = Extract<RepoWrite, { action: 'create' | 'update' }>;
+
+// Every write the save sent to the PDS, in order, across applyWrites calls.
+function writes(): RepoWrite[] {
+  return vi.mocked(applyWrites).mock.calls.flatMap(([, w]) => w);
+}
+
+function putsTo(collection: string): PutWrite[] {
+  return writes().filter(
+    (w): w is PutWrite => w.action !== 'delete' && w.collection === collection,
+  );
+}
+
+function collections() {
+  return writes().map((w) => w.collection);
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(getProtocolByUri).mockResolvedValue(
     protocol as unknown as Awaited<ReturnType<typeof getProtocolByUri>>,
   );
-  // All survey/occurrence/identification writes go through putRecord now (#13);
-  // mirror the real PDS_MOCK by echoing back at://did/collection/rkey.
-  vi.mocked(putRecord).mockImplementation(async (did, collection, rkey) => ({
-    uri: `at://${did}/${collection}/${rkey}`,
-    cid: FAKE_CID,
-  }));
+  // Mirror a PDS that gives each record the CID it hashes to.
+  vi.mocked(applyWrites).mockImplementation(async (did, ws) =>
+    Promise.all(
+      ws.map(async (w) =>
+        w.action === 'delete'
+          ? {}
+          : {
+              uri: `at://${did}/${w.collection}/${w.rkey}`,
+              cid: await recordCid(w.collection, w.record),
+            },
+      ),
+    ),
+  );
+  vi.mocked(fetchAtRecord).mockResolvedValue(null);
   // protocol_targets query returns no rows; users query returns the handle
   // biome-ignore lint/suspicious/noExplicitAny: sql mock needs any cast for mockResolvedValueOnce
   vi.mocked(sql as any)
@@ -151,8 +196,8 @@ beforeEach(() => {
 });
 
 describe('POST /api/surveys — PDS session expiry', () => {
-  test('returns 401 with pds_session_expired when the survey write throws PdsSessionExpiredError', async () => {
-    vi.mocked(putRecord).mockRejectedValueOnce(new PdsSessionExpiredError());
+  test('returns 401 with pds_session_expired when the write throws PdsSessionExpiredError', async () => {
+    vi.mocked(applyWrites).mockRejectedValueOnce(new PdsSessionExpiredError());
     const resp = await callPost({
       request: makeRequest(baseSurveyBody),
       locals: { did: DID },
@@ -162,8 +207,10 @@ describe('POST /api/surveys — PDS session expiry', () => {
     expect(body.error).toBe('pds_session_expired');
   });
 
-  test('returns 403 with permissionRequired when the survey write throws PdsScopeInsufficientError', async () => {
-    vi.mocked(putRecord).mockRejectedValueOnce(new PdsScopeInsufficientError());
+  test('returns 403 with permissionRequired when the write throws PdsScopeInsufficientError', async () => {
+    vi.mocked(applyWrites).mockRejectedValueOnce(
+      new PdsScopeInsufficientError(),
+    );
     const resp = await callPost({
       request: makeRequest(baseSurveyBody),
       locals: { did: DID },
@@ -173,6 +220,137 @@ describe('POST /api/surveys — PDS session expiry', () => {
       error: 'pds_permission_required',
       permissionRequired: true,
     });
+  });
+});
+
+describe('POST /api/surveys — atomic save (#116)', () => {
+  const TARGET = `at://${DID}/bio.cuanto.protocolTarget/t1`;
+  const fullBody = {
+    ...baseSurveyBody,
+    eventRemark: { body: 'Windy.' },
+    occurrences: [
+      {
+        surveyTargetUri: TARGET,
+        organismQuantity: '2',
+        remark: { body: 'Pair.' },
+        localId: 'occ-1',
+        media: [
+          {
+            localId: 'photo-1',
+            image: {
+              $type: 'blob',
+              ref: { $link: FAKE_CID },
+              mimeType: 'image/jpeg',
+              size: 1000,
+            },
+          },
+        ],
+      },
+    ],
+    incidentals: [
+      {
+        taxonID: 'https://www.inaturalist.org/taxa/12345',
+        scientificName: 'Lupinus chamissonis',
+        taxonRank: 'species',
+        organismQuantity: '2',
+      },
+    ],
+  };
+
+  test('writes every record of the survey in one applyWrites call', async () => {
+    vi.mocked(getProtocolTargetsByUri).mockResolvedValueOnce([
+      {
+        at_uri: TARGET,
+        record: {
+          scope: [
+            {
+              $type: 'bio.cuanto.protocolTarget#taxonScope',
+              scientificName: 'Bombus',
+              taxonRank: 'genus',
+            },
+          ],
+        },
+      },
+    ] as unknown as Awaited<ReturnType<typeof getProtocolTargetsByUri>>);
+
+    const resp = await callPost({
+      request: makeRequest(fullBody),
+      locals: { did: DID },
+    } as unknown as Parameters<typeof POST>[0]);
+    expect(resp.status).toBe(200);
+
+    expect(applyWrites).toHaveBeenCalledOnce();
+    expect(vi.mocked(applyWrites).mock.calls[0][0]).toBe(DID);
+    expect(collections().sort()).toEqual(
+      [
+        REMARK_NSID, // event remark
+        SURVEY_NSID,
+        REMARK_NSID, // occurrence remark
+        MEDIA_NSID,
+        OCC_NSID,
+        IDENT_NSID,
+        OCC_NSID, // incidental
+        IDENT_NSID,
+      ].sort(),
+    );
+    // A new survey's records are all new.
+    expect(writes().every((w) => w.action === 'create')).toBe(true);
+  });
+
+  test('indexes nothing when the PDS rejects the batch', async () => {
+    vi.mocked(applyWrites).mockRejectedValue(new Error('PDS down'));
+    const resp = await callPost({
+      request: makeRequest(fullBody),
+      locals: { did: DID },
+    } as unknown as Parameters<typeof POST>[0]);
+
+    expect(resp.status).toBe(502);
+    expect(insertSurvey).not.toHaveBeenCalled();
+    expect(insertOccurrence).not.toHaveBeenCalled();
+    expect(insertRemark).not.toHaveBeenCalled();
+    expect(insertMedia).not.toHaveBeenCalled();
+    expect(insertIdentification).not.toHaveBeenCalled();
+  });
+
+  test('indexes the survey before its occurrences, which reference it', async () => {
+    const order: string[] = [];
+    vi.mocked(insertSurvey).mockImplementation(async () => {
+      order.push('survey');
+    });
+    vi.mocked(insertOccurrence).mockImplementation(async () => {
+      order.push('occurrence');
+    });
+    await callPost({
+      request: makeRequest(fullBody),
+      locals: { did: DID },
+    } as unknown as Parameters<typeof POST>[0]);
+
+    expect(order[0]).toBe('survey');
+    expect(order.filter((o) => o === 'occurrence')).toHaveLength(2);
+  });
+
+  test('retries a save whose earlier attempt landed but whose response was lost', async () => {
+    // The first attempt's records are already there, so creating them again
+    // fails the batch.
+    vi.mocked(applyWrites).mockRejectedValueOnce(
+      new Error('There is already a value at key'),
+    );
+    vi.mocked(fetchAtRecord).mockImplementation(async (uri) => ({
+      uri,
+      cid: FAKE_CID,
+      value: {},
+    }));
+
+    const resp = await callPost({
+      request: makeRequest(fullBody),
+      locals: { did: DID },
+    } as unknown as Parameters<typeof POST>[0]);
+
+    expect(resp.status).toBe(200);
+    expect(applyWrites).toHaveBeenCalledTimes(2);
+    const retried = vi.mocked(applyWrites).mock.calls[1][1];
+    expect(retried.every((w) => w.action === 'update')).toBe(true);
+    expect(insertSurvey).toHaveBeenCalledOnce();
   });
 });
 
@@ -226,10 +404,6 @@ describe('POST /api/surveys — incidentals', () => {
   });
 
   test('returns 422 when incidental is missing taxonID', async () => {
-    vi.mocked(createRecord).mockResolvedValueOnce({
-      uri: `at://${DID}/bio.cuanto.survey/s1`,
-      cid: FAKE_CID,
-    });
     const body = {
       ...baseSurveyBody,
       incidentals: [
@@ -241,14 +415,11 @@ describe('POST /api/surveys — incidentals', () => {
       locals: { did: DID },
     } as unknown as Parameters<typeof POST>[0]);
     expect(resp.status).toBe(422);
+    expect(applyWrites).not.toHaveBeenCalled();
     expect(insertOccurrence).not.toHaveBeenCalled();
   });
 
   test('returns 422 when incidental is missing scientificName', async () => {
-    vi.mocked(createRecord).mockResolvedValueOnce({
-      uri: `at://${DID}/bio.cuanto.survey/s1`,
-      cid: FAKE_CID,
-    });
     const body = {
       ...baseSurveyBody,
       incidentals: [
@@ -263,6 +434,7 @@ describe('POST /api/surveys — incidentals', () => {
       locals: { did: DID },
     } as unknown as Parameters<typeof POST>[0]);
     expect(resp.status).toBe(422);
+    expect(applyWrites).not.toHaveBeenCalled();
     expect(insertOccurrence).not.toHaveBeenCalled();
   });
 
@@ -290,17 +462,18 @@ describe('POST /api/surveys — incidentals', () => {
     expect(resp.status).toBe(200);
     // identification created
     expect(insertIdentification).toHaveBeenCalledOnce();
-    // occurrence updated with acceptedIdentificationID via putRecord
-    expect(putRecord).toHaveBeenCalledWith(
-      DID,
-      'bio.lexicons.temp.v0-1.occurrence',
-      expect.any(String),
-      expect.objectContaining({
-        acceptedIdentificationID: expect.anything(),
-      }),
-    );
-    // insertOccurrence called twice: once for create, once for update
-    expect(insertOccurrence).toHaveBeenCalledTimes(2);
+    expect(putsTo(IDENT_NSID)[0].record).toMatchObject({
+      scientificName: 'Lupinus chamissonis',
+      taxonRank: 'species',
+      vernacularName: 'Silver bush lupine',
+      kingdom: 'Plantae',
+    });
+    // The occurrence is written once, already naming its identification.
+    expect(putsTo(OCC_NSID)).toHaveLength(1);
+    expect(putsTo(OCC_NSID)[0].record).toMatchObject({
+      acceptedIdentificationID: expect.anything(),
+    });
+    expect(insertOccurrence).toHaveBeenCalledOnce();
     // survey-derived metadata copied onto the incidental occurrence record;
     // baseSurveyBody has no point/bbox, so only the date is set
     const occRecord = vi.mocked(insertOccurrence).mock.calls[0][2] as Record<
@@ -313,10 +486,6 @@ describe('POST /api/surveys — incidentals', () => {
   });
 
   test('does not create occurrence or identification when incidentals is absent', async () => {
-    vi.mocked(createRecord).mockResolvedValue({
-      uri: `at://${DID}/bio.cuanto.survey/s1`,
-      cid: FAKE_CID,
-    });
     const resp = await callPost({
       request: makeRequest(baseSurveyBody),
       locals: { did: DID },
@@ -324,6 +493,61 @@ describe('POST /api/surveys — incidentals', () => {
     expect(resp.status).toBe(200);
     expect(insertOccurrence).not.toHaveBeenCalled();
     expect(insertIdentification).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /api/surveys — target identifications', () => {
+  const TARGET = `at://${DID}/bio.cuanto.protocolTarget/t1`;
+
+  test('names the identification of a taxon-scoped target from its occurrence', async () => {
+    vi.mocked(getProtocolTargetsByUri).mockResolvedValueOnce([
+      {
+        at_uri: TARGET,
+        record: {
+          scope: [
+            {
+              $type: 'bio.cuanto.protocolTarget#taxonScope',
+              scientificName: 'Bombus',
+              taxonRank: 'genus',
+            },
+          ],
+        },
+      },
+    ] as unknown as Awaited<ReturnType<typeof getProtocolTargetsByUri>>);
+
+    const resp = await callPost({
+      request: makeRequest({
+        ...baseSurveyBody,
+        occurrences: [{ surveyTargetUri: TARGET, organismQuantity: '3' }],
+      }),
+      locals: { did: DID },
+    } as unknown as Parameters<typeof POST>[0]);
+    expect(resp.status).toBe(200);
+
+    const [ident] = putsTo(IDENT_NSID);
+    const [occ] = putsTo(OCC_NSID);
+    expect(ident.rkey).toBe(occ.rkey);
+    expect(ident.record).toMatchObject({ scientificName: 'Bombus' });
+    expect(occ.record).toMatchObject({
+      acceptedIdentificationID: {
+        uri: `at://${DID}/${IDENT_NSID}/${ident.rkey}`,
+        cid: await recordCid(IDENT_NSID, ident.record),
+      },
+    });
+  });
+
+  test('writes no identification for a target without a taxon scope', async () => {
+    await callPost({
+      request: makeRequest({
+        ...baseSurveyBody,
+        occurrences: [{ surveyTargetUri: TARGET, organismQuantity: '3' }],
+      }),
+      locals: { did: DID },
+    } as unknown as Parameters<typeof POST>[0]);
+    expect(putsTo(IDENT_NSID)).toEqual([]);
+    expect(putsTo(OCC_NSID)[0].record).not.toHaveProperty(
+      'acceptedIdentificationID',
+    );
   });
 });
 
@@ -367,29 +591,27 @@ describe('POST /api/surveys — idempotency (#13)', () => {
     };
 
     const keysFor = async () => {
-      vi.mocked(putRecord).mockClear();
+      vi.mocked(applyWrites).mockClear();
       const resp = await callPost({
         request: makeRequest(body),
         locals: { did: DID },
       } as unknown as Parameters<typeof POST>[0]);
       expect(resp.status).toBe(200);
-      return vi
-        .mocked(putRecord)
-        .mock.calls.map(([, collection, rkey]) => `${collection}/${rkey}`)
+      return writes()
+        .map((w) => `${w.collection}/${w.rkey}`)
         .sort();
     };
 
     const first = await keysFor();
     const second = await keysFor();
-    // Same survey + occurrence + incidental keys both times → putRecord
-    // overwrites instead of creating duplicates.
+    // Same survey + occurrence + incidental keys both times → a retry lands on
+    // the same records instead of creating duplicates.
     expect(second).toEqual(first);
-    expect(first.some((k) => k.startsWith('bio.cuanto.survey/'))).toBe(true);
-    // Three distinct occurrence records (2 targets + 1 incidental); the
-    // incidental's is written twice (create + acceptedIdentificationID update)
-    // at the same key, which is exactly the idempotent overwrite we want.
-    const occKeys = new Set(first.filter((k) => k.includes('.occurrence/')));
-    expect(occKeys.size).toBe(3);
+    expect(first.some((k) => k.startsWith(`${SURVEY_NSID}/`))).toBe(true);
+    // Three distinct occurrence records (2 targets + 1 incidental).
+    const occKeys = first.filter((k) => k.includes('.occurrence/'));
+    expect(new Set(occKeys).size).toBe(3);
+    expect(occKeys).toHaveLength(3);
   });
 });
 
@@ -439,10 +661,6 @@ describe('POST /api/surveys — eventDate validation', () => {
   });
 
   test('returns 200 when eventDate is today', async () => {
-    vi.mocked(createRecord).mockResolvedValue({
-      uri: `at://${DID}/bio.cuanto.survey/survey1`,
-      cid: FAKE_CID,
-    });
     // biome-ignore lint/suspicious/noExplicitAny: sql mock needs any cast
     vi.mocked(sql as any)
       .mockResolvedValueOnce([])
@@ -459,15 +677,6 @@ describe('POST /api/surveys — occurrence metadata', () => {
   const targetUri = `at://${DID}/bio.cuanto.protocolTarget/t1`;
 
   test('copies the survey date (date-only) and point coords onto the occurrence', async () => {
-    vi.mocked(createRecord)
-      .mockResolvedValueOnce({
-        uri: `at://${DID}/bio.cuanto.survey/s1`,
-        cid: FAKE_CID,
-      }) // survey
-      .mockResolvedValueOnce({
-        uri: `at://${DID}/bio.lexicons.temp.v0-1.occurrence/occ1`,
-        cid: FAKE_CID,
-      }); // occurrence
     vi.mocked(insertOccurrence).mockResolvedValue(undefined);
 
     const resp = await callPost({
@@ -493,15 +702,6 @@ describe('POST /api/surveys — occurrence metadata', () => {
   });
 
   test('uses the bbox centroid and sets coordinate uncertainty', async () => {
-    vi.mocked(createRecord)
-      .mockResolvedValueOnce({
-        uri: `at://${DID}/bio.cuanto.survey/s2`,
-        cid: FAKE_CID,
-      })
-      .mockResolvedValueOnce({
-        uri: `at://${DID}/bio.lexicons.temp.v0-1.occurrence/occ2`,
-        cid: FAKE_CID,
-      });
     vi.mocked(insertOccurrence).mockResolvedValue(undefined);
 
     const resp = await callPost({
@@ -588,9 +788,7 @@ describe('GET /api/surveys', () => {
 });
 
 describe('POST /api/surveys — event remarks', () => {
-  const REMARK_NSID = 'bio.lexicons.temp.v0-1.remark';
-
-  test('writes the remark before the survey and links it from eventRemarksID', async () => {
+  test('writes the remark with the survey, ahead of it, and links it from eventRemarksID', async () => {
     const resp = await callPost({
       request: makeRequest({
         ...baseSurveyBody,
@@ -600,18 +798,16 @@ describe('POST /api/surveys — event remarks', () => {
     } as unknown as Parameters<typeof POST>[0]);
     expect(resp.status).toBe(200);
 
-    // Order matters: the lexicon treats the forward reference as
-    // authoritative, so the survey must never point at a record that does not
-    // exist yet.
-    const collections = vi.mocked(putRecord).mock.calls.map((c) => c[1]);
-    expect(collections[0]).toBe(REMARK_NSID);
-    expect(collections[1]).toBe('bio.cuanto.survey');
+    // The lexicon treats the forward reference as authoritative, so the
+    // survey must never point at a record that does not exist. Both go in
+    // one batch, the remark first in case a big save is split.
+    expect(applyWrites).toHaveBeenCalledOnce();
+    expect(collections()).toEqual([REMARK_NSID, SURVEY_NSID]);
 
     // Reuses the survey's own rkey in the remark collection.
-    expect(putRecord).toHaveBeenCalledWith(
-      DID,
-      REMARK_NSID,
-      baseSurveyBody.surveyRkey,
+    const [remark] = putsTo(REMARK_NSID);
+    expect(remark.rkey).toBe(baseSurveyBody.surveyRkey);
+    expect(remark.record).toEqual(
       expect.objectContaining({
         subject: `at://${DID}/bio.cuanto.survey/${baseSurveyBody.surveyRkey}`,
         dwcTerm: 'eventRemarks',
@@ -636,8 +832,7 @@ describe('POST /api/surveys — event remarks', () => {
     } as unknown as Parameters<typeof POST>[0]);
     expect(resp.status).toBe(200);
 
-    const collections = vi.mocked(putRecord).mock.calls.map((c) => c[1]);
-    expect(collections).not.toContain(REMARK_NSID);
+    expect(collections()).not.toContain(REMARK_NSID);
     const surveyRecord = vi.mocked(insertSurvey).mock.calls[0][2] as Record<
       string,
       unknown
@@ -654,8 +849,7 @@ describe('POST /api/surveys — event remarks', () => {
       locals: { did: DID },
     } as unknown as Parameters<typeof POST>[0]);
     expect(resp.status).toBe(200);
-    const collections = vi.mocked(putRecord).mock.calls.map((c) => c[1]);
-    expect(collections).not.toContain(REMARK_NSID);
+    expect(collections()).not.toContain(REMARK_NSID);
   });
 
   test('trims the remark before writing it', async () => {
@@ -666,10 +860,7 @@ describe('POST /api/surveys — event remarks', () => {
       }),
       locals: { did: DID },
     } as unknown as Parameters<typeof POST>[0]);
-    expect(putRecord).toHaveBeenCalledWith(
-      DID,
-      REMARK_NSID,
-      baseSurveyBody.surveyRkey,
+    expect(putsTo(REMARK_NSID)[0].record).toEqual(
       expect.objectContaining({ body: 'Foggy.' }),
     );
   });
@@ -686,10 +877,7 @@ describe('POST /api/surveys — event remarks', () => {
       locals: { did: DID },
     } as unknown as Parameters<typeof POST>[0]);
     expect(resp.status).toBe(200);
-    expect(putRecord).toHaveBeenCalledWith(
-      DID,
-      REMARK_NSID,
-      baseSurveyBody.surveyRkey,
+    expect(putsTo(REMARK_NSID)[0].record).toEqual(
       expect.objectContaining({
         license: 'https://creativecommons.org/licenses/by/4.0/',
       }),
@@ -707,10 +895,7 @@ describe('POST /api/surveys — event remarks', () => {
       }),
       locals: { did: DID },
     } as unknown as Parameters<typeof POST>[0]);
-    expect(putRecord).toHaveBeenCalledWith(
-      DID,
-      REMARK_NSID,
-      baseSurveyBody.surveyRkey,
+    expect(putsTo(REMARK_NSID)[0].record).toEqual(
       expect.objectContaining({
         license: 'https://creativecommons.org/licenses/by-sa/4.0/',
       }),
@@ -726,7 +911,7 @@ describe('POST /api/surveys — event remarks', () => {
       locals: { did: DID },
     } as unknown as Parameters<typeof POST>[0]);
     expect(resp.status).toBe(422);
-    expect(putRecord).not.toHaveBeenCalled();
+    expect(applyWrites).not.toHaveBeenCalled();
   });
 
   test('returns 422 when the remark is longer than the lexicon allows', async () => {
@@ -738,7 +923,7 @@ describe('POST /api/surveys — event remarks', () => {
       locals: { did: DID },
     } as unknown as Parameters<typeof POST>[0]);
     expect(resp.status).toBe(422);
-    expect(putRecord).not.toHaveBeenCalled();
+    expect(applyWrites).not.toHaveBeenCalled();
   });
 
   test('measures the remark limit in UTF-8 bytes, as the lexicon does', async () => {
@@ -751,7 +936,7 @@ describe('POST /api/surveys — event remarks', () => {
       locals: { did: DID },
     } as unknown as Parameters<typeof POST>[0]);
     expect(resp.status).toBe(422);
-    expect(putRecord).not.toHaveBeenCalled();
+    expect(applyWrites).not.toHaveBeenCalled();
   });
 
   test('accepts a remark exactly at the limit', async () => {
@@ -765,30 +950,13 @@ describe('POST /api/surveys — event remarks', () => {
     expect(resp.status).toBe(200);
   });
 
-  test('still saves the survey when the remark write fails', async () => {
-    vi.mocked(putRecord).mockRejectedValueOnce(new Error('PDS unavailable'));
-    const resp = await callPost({
-      request: makeRequest({
-        ...baseSurveyBody,
-        eventRemark: { body: 'Foggy.' },
-      }),
-      locals: { did: DID },
-    } as unknown as Parameters<typeof POST>[0]);
-
-    expect(resp.status).toBe(200);
-    expect(insertSurvey).toHaveBeenCalled();
-    const surveyRecord = vi.mocked(insertSurvey).mock.calls[0][2] as Record<
-      string,
-      unknown
-    >;
-    expect(surveyRecord.eventRemarksID).toBeUndefined();
-  });
-
   test('returns 403 rather than dropping the remark when scope is insufficient', async () => {
     // Adding the remark collection to the OAuth scope invalidates every
     // pre-existing session. Saving the survey and silently losing the remark
     // would be the worst possible outcome there.
-    vi.mocked(putRecord).mockRejectedValueOnce(new PdsScopeInsufficientError());
+    vi.mocked(applyWrites).mockRejectedValueOnce(
+      new PdsScopeInsufficientError(),
+    );
     const resp = await callPost({
       request: makeRequest({
         ...baseSurveyBody,
@@ -803,8 +971,6 @@ describe('POST /api/surveys — event remarks', () => {
 });
 
 describe('POST /api/surveys — occurrence remarks', () => {
-  const REMARK_NSID = 'bio.lexicons.temp.v0-1.remark';
-  const OCC_NSID = 'bio.lexicons.temp.v0-1.occurrence';
   const TARGET_URI = `at://${DID}/bio.cuanto.protocolTarget/t1`;
 
   function bodyWithRemark(remark: unknown, organismQuantity = '2') {
@@ -814,27 +980,27 @@ describe('POST /api/surveys — occurrence remarks', () => {
     };
   }
 
-  test('writes the remark before its occurrence and links it from occurrenceRemarksID', async () => {
+  test('writes the remark ahead of its occurrence and links it from occurrenceRemarksID', async () => {
     const resp = await callPost({
       request: makeRequest(bodyWithRemark({ body: 'Calling from the creek.' })),
       locals: { did: DID },
     } as unknown as Parameters<typeof POST>[0]);
     expect(resp.status).toBe(200);
 
-    const calls = vi.mocked(putRecord).mock.calls;
-    const occIdx = calls.findIndex((c) => c[1] === OCC_NSID);
+    const all = writes();
+    const occIdx = all.findIndex((w) => w.collection === OCC_NSID);
     expect(occIdx).toBeGreaterThanOrEqual(0);
-    const occRkey = calls[occIdx][2];
-    const occUri = `at://${DID}/${OCC_NSID}/${occRkey}`;
+    const occ = all[occIdx] as PutWrite;
+    const occUri = `at://${DID}/${OCC_NSID}/${occ.rkey}`;
 
-    // The remark reuses the occurrence's rkey and is written first, so the
-    // occurrence never points at a record that does not exist yet.
-    const remarkIdx = calls.findIndex(
-      (c) => c[1] === REMARK_NSID && c[2] === occRkey,
+    // The remark reuses the occurrence's rkey and comes first, so the
+    // occurrence never points at a record that does not exist.
+    const remarkIdx = all.findIndex(
+      (w) => w.collection === REMARK_NSID && w.rkey === occ.rkey,
     );
     expect(remarkIdx).toBeGreaterThanOrEqual(0);
     expect(remarkIdx).toBeLessThan(occIdx);
-    expect(calls[remarkIdx][3]).toEqual(
+    expect((all[remarkIdx] as PutWrite).record).toEqual(
       expect.objectContaining({
         subject: occUri,
         dwcTerm: 'occurrenceRemarks',
@@ -842,9 +1008,9 @@ describe('POST /api/surveys — occurrence remarks', () => {
       }),
     );
 
-    expect(calls[occIdx][3]).toEqual(
+    expect(occ.record).toEqual(
       expect.objectContaining({
-        occurrenceRemarksID: `at://${DID}/${REMARK_NSID}/${occRkey}`,
+        occurrenceRemarksID: `at://${DID}/${REMARK_NSID}/${occ.rkey}`,
       }),
     );
   });
@@ -856,10 +1022,10 @@ describe('POST /api/surveys — occurrence remarks', () => {
     } as unknown as Parameters<typeof POST>[0]);
     expect(resp.status).toBe(200);
 
-    const calls = vi.mocked(putRecord).mock.calls;
-    expect(calls.map((c) => c[1])).not.toContain(REMARK_NSID);
-    const occCall = calls.find((c) => c[1] === OCC_NSID);
-    expect(occCall?.[3]).not.toHaveProperty('occurrenceRemarksID');
+    expect(collections()).not.toContain(REMARK_NSID);
+    expect(putsTo(OCC_NSID)[0].record).not.toHaveProperty(
+      'occurrenceRemarksID',
+    );
   });
 
   test('treats a whitespace-only remark as no remark', async () => {
@@ -868,8 +1034,7 @@ describe('POST /api/surveys — occurrence remarks', () => {
       locals: { did: DID },
     } as unknown as Parameters<typeof POST>[0]);
     expect(resp.status).toBe(200);
-    const collections = vi.mocked(putRecord).mock.calls.map((c) => c[1]);
-    expect(collections).not.toContain(REMARK_NSID);
+    expect(collections()).not.toContain(REMARK_NSID);
   });
 
   test('writes no remark for a target with no count, since it gets no occurrence', async () => {
@@ -878,8 +1043,8 @@ describe('POST /api/surveys — occurrence remarks', () => {
       locals: { did: DID },
     } as unknown as Parameters<typeof POST>[0]);
     expect(resp.status).toBe(200);
-    const collections = vi.mocked(putRecord).mock.calls.map((c) => c[1]);
-    expect(collections).not.toContain(REMARK_NSID);
+    expect(collections()).not.toContain(REMARK_NSID);
+    expect(collections()).not.toContain(OCC_NSID);
   });
 
   test('stamps the license the surveyor chose onto the remark', async () => {
@@ -889,10 +1054,7 @@ describe('POST /api/surveys — occurrence remarks', () => {
       locals: { did: DID },
     } as unknown as Parameters<typeof POST>[0]);
     expect(resp.status).toBe(200);
-    const remarkCall = vi
-      .mocked(putRecord)
-      .mock.calls.find((c) => c[1] === REMARK_NSID);
-    expect(remarkCall?.[3]).toEqual(
+    expect(putsTo(REMARK_NSID)[0].record).toEqual(
       expect.objectContaining({ license: CC_BY }),
     );
   });
@@ -903,27 +1065,7 @@ describe('POST /api/surveys — occurrence remarks', () => {
       locals: { did: DID },
     } as unknown as Parameters<typeof POST>[0]);
     expect(resp.status).toBe(422);
-    expect(putRecord).not.toHaveBeenCalled();
-  });
-
-  test('still saves the occurrence when the remark write fails', async () => {
-    const echo = vi.mocked(putRecord).getMockImplementation();
-    vi.mocked(putRecord).mockImplementation(async (...args) => {
-      if (args[1] === REMARK_NSID) throw new Error('PDS unavailable');
-      // biome-ignore lint/style/noNonNullAssertion: set in beforeEach
-      return echo!(...args);
-    });
-    const resp = await callPost({
-      request: makeRequest(bodyWithRemark({ body: 'Pair.' })),
-      locals: { did: DID },
-    } as unknown as Parameters<typeof POST>[0]);
-
-    expect(resp.status).toBe(200);
-    const occCall = vi
-      .mocked(putRecord)
-      .mock.calls.find((c) => c[1] === OCC_NSID);
-    expect(occCall).toBeDefined();
-    expect(occCall?.[3]).not.toHaveProperty('occurrenceRemarksID');
+    expect(applyWrites).not.toHaveBeenCalled();
   });
 });
 
@@ -944,10 +1086,7 @@ test('POST /api/surveys looks the default remark license up once per survey', as
   } as unknown as Parameters<typeof POST>[0]);
   expect(resp.status).toBe(200);
 
-  const remarkCalls = vi
-    .mocked(putRecord)
-    .mock.calls.filter((c) => c[1] === 'bio.lexicons.temp.v0-1.remark');
-  expect(remarkCalls).toHaveLength(4);
+  expect(putsTo(REMARK_NSID)).toHaveLength(4);
   expect(getDefaultRemarkLicense).toHaveBeenCalledTimes(1);
 });
 
@@ -981,49 +1120,34 @@ describe('POST /api/surveys — multiple occurrences per target', () => {
     } as unknown as Parameters<typeof POST>[0]);
   }
 
-  function occurrenceWrites() {
-    return vi
-      .mocked(putRecord)
-      .mock.calls.filter(([, collection]) =>
-        collection.endsWith('.occurrence'),
-      );
-  }
-
   test('gives each occurrence of a target its own rkey', async () => {
     const resp = await post([remainder, carved]);
     expect(resp.status).toBe(200);
-    const rkeys = occurrenceWrites().map(([, , rkey]) => rkey);
+    const rkeys = putsTo(OCC_NSID).map((w) => w.rkey);
+    expect(rkeys).toHaveLength(2);
     expect(new Set(rkeys).size).toBe(2);
   });
 
   test('keeps the remainder rkey stable, whatever else the target has', async () => {
     await post([remainder]);
-    const alone = occurrenceWrites()[0][2];
-    vi.mocked(putRecord).mockClear();
+    const alone = putsTo(OCC_NSID)[0].rkey;
+    vi.mocked(applyWrites).mockClear();
     await post([carved, remainder]);
-    expect(occurrenceWrites().map(([, , rkey]) => rkey)).toContain(alone);
+    expect(putsTo(OCC_NSID).map((w) => w.rkey)).toContain(alone);
   });
 
-  test('writes the media record before the occurrence naming it', async () => {
+  test('writes the media record ahead of the occurrence naming it', async () => {
     await post([carved]);
-    const collections = vi.mocked(putRecord).mock.calls.map(([, c]) => c);
-    const mediaAt = collections.indexOf('bio.lexicons.temp.v0-1.media');
-    const occAt = collections.indexOf('bio.lexicons.temp.v0-1.occurrence');
+    expect(applyWrites).toHaveBeenCalledOnce();
+    const mediaAt = collections().indexOf(MEDIA_NSID);
+    const occAt = collections().indexOf(OCC_NSID);
     expect(mediaAt).toBeGreaterThan(-1);
     expect(mediaAt).toBeLessThan(occAt);
   });
 
   test('the media record carries the fixed license, alt and aspect ratio', async () => {
     await post([carved]);
-    const [, , , record] = vi
-      .mocked(putRecord)
-      .mock.calls.find(([, c]) => c.endsWith('.media')) as unknown as [
-      string,
-      string,
-      string,
-      Record<string, unknown>,
-    ];
-    expect(record).toMatchObject({
+    expect(putsTo(MEDIA_NSID)[0].record).toMatchObject({
       image,
       alt: 'A bee',
       aspectRatio: { width: 4, height: 3 },
@@ -1033,36 +1157,33 @@ describe('POST /api/surveys — multiple occurrences per target', () => {
 
   test('the occurrence holds a strong ref to its media record', async () => {
     await post([carved]);
-    const [, , , record] = occurrenceWrites()[0] as unknown as [
-      string,
-      string,
-      string,
-      { media: { uri: string; cid: string }[] },
-    ];
-    expect(record.media).toHaveLength(1);
-    expect(record.media[0].uri).toContain('bio.lexicons.temp.v0-1.media');
-    expect(record.media[0].cid).toBe(FAKE_CID);
+    const [media] = putsTo(MEDIA_NSID);
+    const record = putsTo(OCC_NSID)[0].record as {
+      media: { uri: string; cid: string }[];
+    };
+    expect(record.media).toEqual([
+      {
+        uri: `at://${DID}/${MEDIA_NSID}/${media.rkey}`,
+        cid: await recordCid(MEDIA_NSID, media.record),
+      },
+    ]);
   });
 
   test('a retried POST reuses the media rkey', async () => {
     await post([carved]);
-    const mediaRkey = () =>
-      vi
-        .mocked(putRecord)
-        .mock.calls.find(([, c]) => c.endsWith('.media'))?.[2];
+    const mediaRkey = () => putsTo(MEDIA_NSID)[0]?.rkey;
     const first = mediaRkey();
-    vi.mocked(putRecord).mockClear();
+    vi.mocked(applyWrites).mockClear();
     await post([carved]);
     expect(mediaRkey()).toBe(first);
   });
 
-  test('a failed media write fails the upload instead of dropping the photo', async () => {
-    vi.mocked(putRecord).mockImplementation(async (did, collection, rkey) => {
-      if (collection.endsWith('.media')) throw new Error('PDS down');
-      return { uri: `at://${did}/${collection}/${rkey}`, cid: FAKE_CID };
-    });
-    await expect(post([carved])).rejects.toThrow('PDS down');
-    expect(occurrenceWrites()).toHaveLength(0);
+  test('a failed write fails the upload instead of dropping the photo', async () => {
+    vi.mocked(applyWrites).mockRejectedValue(new Error('PDS down'));
+    const resp = await post([carved]);
+    expect(resp.status).toBe(502);
+    expect(insertMedia).not.toHaveBeenCalled();
+    expect(insertOccurrence).not.toHaveBeenCalled();
   });
 
   test('rejects more than ten photos on an occurrence', async () => {
