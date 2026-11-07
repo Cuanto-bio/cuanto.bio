@@ -9,6 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "prepare": "playwright install && svelte-kit sync && lefthook install || echo ''",
+    "version": "node scripts/ios-version.js",
     "check": "pnpm check:biome && pnpm check:svelte && pnpm lex:check",
     "check:biome": "biome check --no-errors-on-unmatched --files-ignore-unknown=true",
     "check:svelte": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",

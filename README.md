@@ -219,6 +219,36 @@ pnpm cap:run:android
 `pnpm cap:ios:domains` runs the iOS `WKAppBoundDomains` sync on its own, and
 `pnpm cap:sync` syncs both platforms without building.
 
+### Releasing
+
+Since the apps load the live site, a web deploy needs no app release. Cut one
+when something native changes: Capacitor or plugin versions, permissions,
+`Info.plist`, or native code. Bump the minor version for new features or new
+permissions, the patch version for fixes.
+
+The version lives in `package.json`. `pnpm version` bumps it and, through the
+`version` script (`scripts/ios-version.js`), sets the iOS `MARKETING_VERSION` to
+match and increments the iOS build number (`CURRENT_PROJECT_VERSION`). It
+commits all of that and creates an annotated `vX.Y.Z` tag. Android takes its
+version from the tag at build time.
+
+From a clean, up-to-date `main`, after running through
+[`docs/native-release-smoke-checklist.md`](docs/native-release-smoke-checklist.md):
+
+```sh
+pnpm version minor   # or patch / major
+git push origin main --follow-tags
+```
+
+- **Android:** pushing the tag to Tangled (`origin`) runs
+  `.tangled/workflows/release-android.yml`, which builds a signed APK and
+  publishes it as an artifact on the tag.
+- **iOS:** archive and upload from Xcode by following
+  [`docs/testflight-release.md`](docs/testflight-release.md). To upload another
+  build of the same version (say, after a rejected upload), bump
+  `CURRENT_PROJECT_VERSION` by hand; App Store Connect never accepts the same
+  version and build number twice.
+
 ## Development setup
 
 **Prerequisites:** Node.js 20+, pnpm, Docker

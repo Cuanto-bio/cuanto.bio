@@ -25,8 +25,10 @@ cat ios/Env.xcconfig   # should show WK_APP_BOUND_DOMAIN = <your host>
 `CURRENT_PROJECT_VERSION` in `project.pbxproj` (Xcode: target App → General →
 Build). Apple rejects re-uploading a version+build combo that's already been
 used — including a combo you uploaded and later found broken. There's no
-`agvtool` set up (`VERSIONING_SYSTEM` isn't configured), so this is manual;
-bump it before every archive, not just version releases.
+`agvtool` set up (`VERSIONING_SYSTEM` isn't configured). `pnpm version` bumps
+it along with `MARKETING_VERSION` (see `scripts/ios-version.js` and Releasing in
+the README), so a fresh version release is already covered; bump it by hand
+before any other archive, such as a second upload of the same version.
 
 ## 3. Archive
 
