@@ -770,6 +770,123 @@ describe('PUT /api/surveys/[handle]/[rkey] — atomic save (#116)', () => {
   });
 });
 
+// indigo's tap rejects an update whose CID equals the record's previous one,
+// and drops the whole commit with it, so a record created in the same save
+// never reaches a Tap-based indexer
+// (https://tangled.org/cuanto.bio/cuanto.bio/issues/120).
+describe('PUT /api/surveys/[handle]/[rkey] — unchanged records', () => {
+  const REMARK_NSID = 'bio.lexicons.temp.v0-1.remark';
+  const body = {
+    ...basePutBody,
+    eventRemark: { body: 'Windy.' },
+    occurrences: [
+      {
+        atUri: OCC_URI,
+        surveyTargetUri: TARGET_URI,
+        organismQuantity: '4',
+        remark: { body: 'Under the bridge.' },
+      },
+    ],
+    incidentals: [
+      {
+        atUri: INC_URI,
+        taxonID: 'https://www.inaturalist.org/taxa/47126',
+        scientificName: 'Quercus agrifolia',
+        organismQuantity: '2',
+      },
+    ],
+  };
+
+  // The survey as the index has it after `body` was saved once.
+  async function savedOnce() {
+    vi.mocked(getSurveyDetailByHandleAndRkey).mockResolvedValue({
+      ...FAKE_SURVEY,
+      occurrences: [
+        FAKE_SURVEY_WITH_OCC.occurrences[0],
+        FAKE_SURVEY_WITH_INCIDENTAL.occurrences[0],
+      ],
+    } as never);
+    expect((await callPut(DID, body)).status).toBe(200);
+    const record = (collection: string, rkey: string) =>
+      putsTo(collection).find((w) => w.rkey === rkey)?.record as Record<
+        string,
+        // biome-ignore lint/suspicious/noExplicitAny: test fixture
+        any
+      >;
+    const remark = (rkey: string) => {
+      const r = record(REMARK_NSID, rkey);
+      return {
+        atUri: `at://${DID}/${REMARK_NSID}/${rkey}`,
+        body: r.body,
+        license: r.license,
+      };
+    };
+    const saved = {
+      ...FAKE_SURVEY,
+      record: record(SURVEY_NSID, RKEY),
+      eventRemark: remark(RKEY),
+      occurrences: [
+        {
+          atUri: OCC_URI,
+          record: record(OCC_NSID, 'occ1'),
+          remark: remark('occ1'),
+        },
+        { atUri: INC_URI, record: record(OCC_NSID, 'inc1') },
+      ],
+    };
+    vi.mocked(applyWrites).mockClear();
+    vi.mocked(getSurveyDetailByHandleAndRkey).mockResolvedValue(saved as never);
+  }
+
+  test('a save that changes nothing writes nothing', async () => {
+    await savedOnce();
+
+    const resp = await callPut(DID, body);
+
+    expect(resp.status).toBe(200);
+    expect(applyWrites).not.toHaveBeenCalled();
+  });
+
+  test('a save that adds an occurrence writes only the new occurrence', async () => {
+    await savedOnce();
+
+    const resp = await callPut(DID, {
+      ...body,
+      occurrences: [
+        ...body.occurrences,
+        {
+          surveyTargetUri: TARGET_URI,
+          organismQuantity: '1',
+          localId: 'new-occ',
+        },
+      ],
+    });
+
+    expect(resp.status).toBe(200);
+    expect(writes().map((w) => `${w.action} ${w.collection}`)).toEqual([
+      `create ${OCC_NSID}`,
+    ]);
+  });
+
+  test('still writes a record that changed', async () => {
+    await savedOnce();
+
+    const resp = await callPut(DID, {
+      ...body,
+      eventDurationValue: 90,
+      eventRemark: { body: 'Calm.' },
+    });
+
+    expect(resp.status).toBe(200);
+    expect(
+      writes().map((w) => `${w.action} ${w.collection}/${w.rkey}`),
+    ).toEqual([
+      `update ${REMARK_NSID}/${RKEY}`,
+      `update ${SURVEY_NSID}/${RKEY}`,
+    ]);
+  });
+});
+
 describe('PUT /api/surveys/[handle]/[rkey] — location geometry', () => {
   const GPS_BBOX = {
     north: '37.8',

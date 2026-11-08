@@ -89,6 +89,11 @@ function ownRemarkUri(did: string, uri: string | undefined) {
  * edit that sets or clears the remark replaces or drops the reference without
  * touching the record it names.
  *
+ * `existing` is the remark `existingID` names, as the index has it. An edit
+ * that leaves its body and license as they were keeps it without a write: an
+ * update that leaves a record unchanged makes indigo's tap drop the whole
+ * commit (https://tangled.org/cuanto.bio/cuanto.bio/issues/120).
+ *
  * `licenseFor` is the request's remarkLicenseResolver.
  */
 async function resolveRemarkEdit(
@@ -97,6 +102,7 @@ async function resolveRemarkEdit(
   subjectRkey: string,
   subjectUri: string,
   existingID: string | undefined,
+  existing: { atUri: string; body: string; license?: string } | undefined,
   input: RemarkInput | null | undefined,
   licenseFor: (picked?: string) => Promise<string>,
 ): Promise<string | undefined> {
@@ -106,6 +112,15 @@ async function resolveRemarkEdit(
   if (!body) {
     if (existingOwnUri) planDeleteRemark(plan, existingOwnUri);
     return undefined;
+  }
+  const license = await licenseFor(input?.license);
+  if (
+    existingOwnUri &&
+    existing?.atUri === existingOwnUri &&
+    existing.body === body &&
+    existing.license === license
+  ) {
+    return existingID;
   }
   // Follow the rkey the remark already has: another client may have written
   // it at a key of its own choosing, and overwriting our derived key instead
@@ -119,7 +134,7 @@ async function resolveRemarkEdit(
     remarkRkey,
     subjectUri,
     body,
-    await licenseFor(input?.license),
+    license,
     !!existingOwnUri,
   );
 }
@@ -449,6 +464,7 @@ async function putSurvey(
     survey.rkey,
     survey.atUri,
     survey.record.eventRemarksID,
+    survey.eventRemark,
     body.eventRemark,
     licenseFor,
   );
@@ -474,6 +490,7 @@ async function putSurvey(
   const surveyRkey = survey.rkey;
   await plan.put(Survey.$nsid, surveyRkey, surveyRecord, {
     exists: true,
+    current: survey.record,
     index: () => insertSurvey(did, surveyRkey, surveyRecord, survey.atUri),
   });
 
@@ -559,6 +576,7 @@ async function putSurvey(
           occRkey,
           occ.atUri,
           existingOcc?.record.occurrenceRemarksID,
+          existingOcc?.remark,
           occ.remark,
           licenseFor,
         );
@@ -596,6 +614,7 @@ async function putSurvey(
         const occUri = occ.atUri;
         await plan.put(Occurrence.$nsid, occRkey, withIdent, {
           exists: true,
+          current: existingOcc?.record,
           index: () => insertOccurrence(did, occRkey, withIdent, occUri),
         });
         for (const uri of ownMediaUris(did, existingOcc?.record.media)) {
@@ -617,6 +636,7 @@ async function putSurvey(
         'occurrenceRemarks',
         occRkey,
         occUri,
+        undefined,
         undefined,
         occ.remark,
         licenseFor,
@@ -696,6 +716,7 @@ async function putSurvey(
         const incUri = inc.atUri;
         await plan.put(Occurrence.$nsid, occRkey, withIdent, {
           exists: true,
+          current: existingOcc?.record,
           index: () => insertOccurrence(did, occRkey, withIdent, incUri),
         });
       }

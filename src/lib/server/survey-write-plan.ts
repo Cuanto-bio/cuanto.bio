@@ -6,6 +6,7 @@ import * as Occurrence from '$lib/lexicons/bio/lexicons/temp/v0-1/occurrence';
 import * as Remark from '$lib/lexicons/bio/lexicons/temp/v0-1/remark';
 import logger from '$lib/server/logger';
 import {
+  type AtRecord,
   applyWrites,
   fetchAtRecord,
   MAX_WRITES_PER_CALL,
@@ -64,18 +65,39 @@ export class SurveyWritePlan {
    * on the PDS, as far as the index knows; a batch has no upsert, and commit
    * corrects a wrong guess. `index` runs after the commit with the record's
    * ref.
+   *
+   * `current` is the record as the index has it. When `record` is the same,
+   * no write is queued, though `index` still runs: an update that leaves a
+   * record's CID unchanged is no valid repo operation to indigo's tap, which
+   * drops the whole commit, records created in it and all
+   * (https://tangled.org/cuanto.bio/cuanto.bio/issues/120).
    */
   async put(
     collection: string,
     rkey: string,
     record: unknown,
-    opts: { exists: boolean; index?: (ref: StrongRef) => Promise<void> },
+    opts: {
+      exists: boolean;
+      current?: unknown;
+      index?: (ref: StrongRef) => Promise<void>;
+    },
   ): Promise<StrongRef> {
     const ref = {
       uri: `at://${this.did}/${collection}/${rkey}`,
       cid: await recordCid(collection, record),
     };
-    this.writes.set(`${collection}/${rkey}`, {
+    const { index } = opts;
+    if (index) this.indexSteps.push(() => index(ref));
+    const key = `${collection}/${rkey}`;
+    if (
+      opts.exists &&
+      opts.current !== undefined &&
+      (await recordCid(collection, opts.current)) === ref.cid
+    ) {
+      this.writes.delete(key);
+      return ref;
+    }
+    this.writes.set(key, {
       write: {
         action: opts.exists ? 'update' : 'create',
         collection,
@@ -85,8 +107,6 @@ export class SurveyWritePlan {
       stage: PUT_STAGE[collection] ?? 0,
       cid: ref.cid,
     });
-    const { index } = opts;
-    if (index) this.indexSteps.push(() => index(ref));
     return ref;
   }
 
@@ -165,11 +185,13 @@ export class SurveyWritePlan {
   // landed but its response was lost, or the index is otherwise behind the
   // PDS. Returns the chunk with each write matched to what is on the PDS, or
   // null when nothing needs to change (or it can't be checked), so the
-  // failure was something else.
+  // failure was something else. A record the PDS already has as planned is
+  // left out, as put leaves out an unchanged one
+  // (https://tangled.org/cuanto.bio/cuanto.bio/issues/120).
   private async reconcile(chunk: Planned[]): Promise<Planned[] | null> {
-    let exists: boolean[];
+    let found: (AtRecord | null)[];
     try {
-      exists = await this.lookUp(chunk.map((p) => p.write));
+      found = await this.lookUp(chunk.map((p) => p.write));
     } catch (err) {
       log.error({ err }, 'Failed to check records after applyWrites failed');
       return null;
@@ -178,33 +200,34 @@ export class SurveyWritePlan {
     const reconciled: Planned[] = [];
     for (const [i, planned] of chunk.entries()) {
       const { write } = planned;
+      const onPds = found[i];
       if (write.action === 'delete') {
-        if (exists[i]) reconciled.push(planned);
+        if (onPds) reconciled.push(planned);
         else changed = true;
         continue;
       }
-      const action = exists[i] ? 'update' : 'create';
+      const action = onPds ? 'update' : 'create';
       if (action !== write.action) changed = true;
+      if (planned.cid && onPds?.cid === planned.cid) continue;
       reconciled.push({ ...planned, write: { ...write, action } });
     }
     return changed ? reconciled : null;
   }
 
-  private async lookUp(writes: RepoWrite[]): Promise<boolean[]> {
-    const exists: boolean[] = [];
+  // Each record on the PDS, or null where there is none. getRecord's CID is
+  // optional, so a record that comes back without one still exists.
+  private async lookUp(writes: RepoWrite[]): Promise<(AtRecord | null)[]> {
+    const found: (AtRecord | null)[] = [];
     for (let i = 0; i < writes.length; i += LOOKUP_CONCURRENCY) {
       const batch = writes.slice(i, i + LOOKUP_CONCURRENCY);
-      exists.push(
+      found.push(
         ...(await Promise.all(
-          batch.map(
-            async (w) =>
-              (await fetchAtRecord(
-                `at://${this.did}/${w.collection}/${w.rkey}`,
-              )) !== null,
+          batch.map((w) =>
+            fetchAtRecord(`at://${this.did}/${w.collection}/${w.rkey}`),
           ),
         )),
       );
     }
-    return exists;
+    return found;
   }
 }

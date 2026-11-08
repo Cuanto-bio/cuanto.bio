@@ -95,6 +95,59 @@ describe('SurveyWritePlan', () => {
     ]);
   });
 
+  // An update whose CID equals the record's previous one is no valid repo
+  // operation to indigo's tap, which drops the whole commit, creates and all
+  // (https://tangled.org/cuanto.bio/cuanto.bio/issues/120).
+  test('sends no write for a record unchanged from its current version, but still indexes it', async () => {
+    const plan = new SurveyWritePlan(DID);
+    const index = vi.fn().mockResolvedValue(undefined);
+    const ref = await plan.put(
+      SURVEY,
+      's1',
+      { $type: SURVEY, a: 1, b: [2] },
+      // Key order and an explicit $type don't change the record.
+      { exists: true, current: { b: [2], a: 1 }, index },
+    );
+    await plan.put(OCC, 'o1', { c: 3 }, { exists: false });
+
+    await plan.commit();
+
+    expect(paths(sentWrites())).toEqual([`create ${OCC}/o1`]);
+    expect(ref).toEqual({
+      uri: uri(SURVEY, 's1'),
+      cid: await recordCid(SURVEY, { a: 1, b: [2] }),
+    });
+    expect(index).toHaveBeenCalledWith(ref);
+  });
+
+  test('makes no applyWrites call when nothing changed', async () => {
+    const plan = new SurveyWritePlan(DID);
+    await plan.put(SURVEY, 's1', { a: 1 }, { exists: true, current: { a: 1 } });
+
+    await plan.commit();
+
+    expect(applyWrites).not.toHaveBeenCalled();
+  });
+
+  test('updates a record that differs from its current version', async () => {
+    const plan = new SurveyWritePlan(DID);
+    await plan.put(SURVEY, 's1', { a: 2 }, { exists: true, current: { a: 1 } });
+
+    await plan.commit();
+
+    expect(paths(sentWrites())).toEqual([`update ${SURVEY}/s1`]);
+  });
+
+  test('an unchanged write to a record replaces an earlier change to it', async () => {
+    const plan = new SurveyWritePlan(DID);
+    await plan.put(SURVEY, 's1', { a: 2 }, { exists: true, current: { a: 1 } });
+    await plan.put(SURVEY, 's1', { a: 1 }, { exists: true, current: { a: 1 } });
+
+    await plan.commit();
+
+    expect(applyWrites).not.toHaveBeenCalled();
+  });
+
   test('orders writes so a record comes after the ones it names, whatever order they were queued in', async () => {
     const plan = new SurveyWritePlan(DID);
     plan.delete(uri(REMARK, 'old-remark'));
@@ -277,6 +330,62 @@ describe('SurveyWritePlan', () => {
       ]);
       expect(index).toHaveBeenCalledOnce();
       expect(mockLog.warn).toHaveBeenCalled();
+    });
+
+    // An earlier attempt already wrote these records as they are now, and an
+    // update that leaves a record's CID unchanged makes indigo's tap drop the
+    // whole commit (https://tangled.org/cuanto.bio/cuanto.bio/issues/120).
+    test('leaves out of the retry a record the PDS already has as planned', async () => {
+      vi.mocked(applyWrites)
+        .mockRejectedValueOnce(
+          new Error('There is already a value at key: occ/o-landed'),
+        )
+        .mockImplementation(pdsResults);
+      const landed = { n: 1 };
+      const unchanged = { s: 1 };
+      const pdsCids: Record<string, string> = {
+        [uri(OCC, 'o-landed')]: await recordCid(OCC, landed),
+        [uri(SURVEY, 's1')]: await recordCid(SURVEY, unchanged),
+        [uri(REMARK, 'r1')]: 'bafyolder',
+      };
+      vi.mocked(fetchAtRecord).mockImplementation(async (atUri) =>
+        pdsCids[atUri] ? { uri: atUri, cid: pdsCids[atUri], value: {} } : null,
+      );
+      const index = vi.fn();
+      const plan = new SurveyWritePlan(DID);
+      await plan.put(OCC, 'o-landed', landed, { exists: false, index });
+      await plan.put(SURVEY, 's1', unchanged, { exists: true });
+      await plan.put(REMARK, 'r1', { body: 'new' }, { exists: true });
+      await plan.put(OCC, 'o-new', { n: 2 }, { exists: false });
+
+      await plan.commit();
+
+      expect(applyWrites).toHaveBeenCalledTimes(2);
+      expect(paths(sentWrites(1))).toEqual([
+        `update ${REMARK}/r1`,
+        `create ${OCC}/o-new`,
+      ]);
+      expect(index).toHaveBeenCalledOnce();
+    });
+
+    // getRecord's output makes the CID optional, so a record can come back
+    // without one.
+    test('takes a record the PDS returns without a CID as existing', async () => {
+      vi.mocked(applyWrites)
+        .mockRejectedValueOnce(
+          new Error('There is already a value at key: occ/o1'),
+        )
+        .mockImplementation(pdsResults);
+      vi.mocked(fetchAtRecord).mockImplementation(
+        async (atUri) => ({ uri: atUri, value: {} }) as never,
+      );
+      const plan = new SurveyWritePlan(DID);
+      await plan.put(OCC, 'o1', { n: 1 }, { exists: false });
+
+      await plan.commit();
+
+      expect(applyWrites).toHaveBeenCalledTimes(2);
+      expect(paths(sentWrites(1))).toEqual([`update ${OCC}/o1`]);
     });
 
     test('skips the retry when every write it would make is a delete of a missing record', async () => {
