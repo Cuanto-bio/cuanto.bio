@@ -44,6 +44,75 @@ steps:
         "$JDK_IMAGE" sleep infinity
       docker exec node npm i -g pnpm@11
 
+  # Fails fast, before the SDK install and Gradle, when a signing secret did not
+  # arrive intact (e.g. after Tangled wiped repo secrets). Prints only lengths,
+  # whitespace warnings and the keystore hash, never secret values. Compare the
+  # hash against `shasum -a 256` of the local keystore.
+  - name: "Check signing secrets"
+    command: |
+      set -euo pipefail
+      docker exec \
+        -e ANDROID_KEYSTORE_BASE64 -e ANDROID_KEYSTORE_PASSWORD \
+        -e ANDROID_KEY_ALIAS -e ANDROID_KEY_PASSWORD \
+        jdk bash -c '
+          # NOTE: no apostrophes in this script; they would close the bash -c quote.
+          set -uo pipefail
+          fail=0
+          for v in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD \
+                   ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!v+x}" ]; then
+              echo "$v: UNSET"; fail=1; continue
+            fi
+            val="${!v}"
+            if [ -z "$val" ]; then
+              echo "$v: EMPTY"; fail=1; continue
+            fi
+            ws=""
+            if [[ "$val" =~ ^[[:space:]] || "$val" =~ [[:space:]]$ ]]; then
+              ws=" (leading or trailing whitespace)"
+            fi
+            echo "$v: set, $(printf "%s" "$val" | wc -c | tr -d " ") bytes$ws"
+          done
+          [ "$fail" -eq 0 ] || exit 1
+
+          ks=/tmp/check.keystore
+          if ! printf "%s\n" "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ks"; then
+            echo "ANDROID_KEYSTORE_BASE64 does not decode"; exit 1
+          fi
+          echo "decoded keystore: $(wc -c < "$ks") bytes, sha256 $(sha256sum "$ks" | cut -c1-64)"
+          # The same KeyStore calls the Android Gradle plugin makes when signing.
+          # keytool is no substitute: for PKCS12 it ignores -keypass and reuses
+          # the store password, so it cannot catch a bad ANDROID_KEY_PASSWORD.
+          cat > /tmp/SigningCheck.java <<JAVA
+      import java.io.FileInputStream;
+      import java.security.KeyStore;
+      import java.util.Collections;
+
+      public class SigningCheck {
+        public static void main(String[] args) throws Exception {
+          String alias = System.getenv("ANDROID_KEY_ALIAS");
+          KeyStore ks = KeyStore.getInstance(KeyStore.getDefaultType());
+          try (FileInputStream in = new FileInputStream(args[0])) {
+            ks.load(in, System.getenv("ANDROID_KEYSTORE_PASSWORD").toCharArray());
+          }
+          System.out.println("store password: OK (" + ks.getType() + ", "
+              + Collections.list(ks.aliases()).size() + " entries)");
+          if (!ks.containsAlias(alias)) {
+            System.out.println("alias: NOT FOUND");
+            System.exit(1);
+          }
+          System.out.println("alias: OK");
+          KeyStore.Entry entry = ks.getEntry(alias, new KeyStore.PasswordProtection(
+              System.getenv("ANDROID_KEY_PASSWORD").toCharArray()));
+          System.out.println("key password: OK (" + entry.getClass().getSimpleName() + ")");
+        }
+      }
+      JAVA
+          java /tmp/SigningCheck.java "$ks" || fail=1
+          rm -f "$ks"
+          exit "$fail"
+        '
+
   # sdkmanager insists on living at $ANDROID_HOME/cmdline-tools/latest/bin,
   # while the zip unpacks to a bare `cmdline-tools/` directory, hence the move.
   - name: "Install Android SDK"
@@ -89,7 +158,7 @@ steps:
           set -euo pipefail
           echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.keystore
           export ANDROID_KEYSTORE_PATH=/tmp/release.keystore
-          cd android && ./gradlew --no-daemon assembleRelease
+          cd android && ./gradlew --no-daemon --stacktrace assembleRelease
         '
 
   - name: "Verify signature"
