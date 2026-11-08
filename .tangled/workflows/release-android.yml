@@ -48,18 +48,25 @@ steps:
   # arrive intact (e.g. after Tangled wiped repo secrets). Prints only lengths,
   # whitespace warnings and the keystore hash, never secret values. Compare the
   # hash against `shasum -a 256` of the local keystore.
+  #
+  # The keystore arrives as two secrets, ANDROID_KEYSTORE_BASE64_1 and _2, joined
+  # before decoding. Tangled silently truncates a secret at 4096 characters, and
+  # the base64 keystore is 5880. Produce the halves with:
+  #   base64 -i release.keystore | tr -d '\n' | split -b 3000 - ks.b64.
+  # and paste ks.b64.aa into _1 and ks.b64.ab into _2.
   - name: "Check signing secrets"
     command: |
       set -euo pipefail
       docker exec \
-        -e ANDROID_KEYSTORE_BASE64 -e ANDROID_KEYSTORE_PASSWORD \
+        -e ANDROID_KEYSTORE_BASE64_1 -e ANDROID_KEYSTORE_BASE64_2 \
+        -e ANDROID_KEYSTORE_PASSWORD \
         -e ANDROID_KEY_ALIAS -e ANDROID_KEY_PASSWORD \
         jdk bash -c '
           # NOTE: no apostrophes in this script; they would close the bash -c quote.
           set -uo pipefail
           fail=0
-          for v in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD \
-                   ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+          for v in ANDROID_KEYSTORE_BASE64_1 ANDROID_KEYSTORE_BASE64_2 \
+                   ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
             if [ -z "${!v+x}" ]; then
               echo "$v: UNSET"; fail=1; continue
             fi
@@ -76,8 +83,9 @@ steps:
           [ "$fail" -eq 0 ] || exit 1
 
           ks=/tmp/check.keystore
-          if ! printf "%s\n" "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ks"; then
-            echo "ANDROID_KEYSTORE_BASE64 does not decode"; exit 1
+          if ! printf "%s%s\n" "$ANDROID_KEYSTORE_BASE64_1" "$ANDROID_KEYSTORE_BASE64_2" \
+              | base64 -d > "$ks"; then
+            echo "ANDROID_KEYSTORE_BASE64_1 + _2 does not decode"; exit 1
           fi
           echo "decoded keystore: $(wc -c < "$ks") bytes, sha256 $(sha256sum "$ks" | cut -c1-64)"
           # The same KeyStore calls the Android Gradle plugin makes when signing.
@@ -152,11 +160,14 @@ steps:
       export ANDROID_VERSION_NAME="${tag#v}"
       docker exec \
         -e ANDROID_VERSION_NAME \
-        -e ANDROID_KEYSTORE_BASE64 -e ANDROID_KEYSTORE_PASSWORD \
+        -e ANDROID_KEYSTORE_BASE64_1 -e ANDROID_KEYSTORE_BASE64_2 \
+        -e ANDROID_KEYSTORE_PASSWORD \
         -e ANDROID_KEY_ALIAS -e ANDROID_KEY_PASSWORD \
         jdk bash -c '
           set -euo pipefail
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.keystore
+          # Split across two secrets; see "Check signing secrets".
+          printf "%s%s\n" "$ANDROID_KEYSTORE_BASE64_1" "$ANDROID_KEYSTORE_BASE64_2" \
+            | base64 -d > /tmp/release.keystore
           export ANDROID_KEYSTORE_PATH=/tmp/release.keystore
           cd android && ./gradlew --no-daemon --stacktrace assembleRelease
         '
