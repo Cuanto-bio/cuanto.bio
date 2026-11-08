@@ -725,6 +725,81 @@ describe('POST /api/surveys — occurrence metadata', () => {
   });
 });
 
+describe('POST /api/surveys — photo metadata (#112)', () => {
+  const TARGET = `at://${DID}/bio.cuanto.protocolTarget/t1`;
+  const photoMetadata = {
+    eventDate: '2026-04-30T09:41:07-07:00',
+    decimalLatitude: '37.8715000',
+    decimalLongitude: '-122.2730000',
+    coordinateUncertaintyInMeters: 5,
+  };
+  const carved = {
+    surveyTargetUri: TARGET,
+    localId: 'carved-1',
+    organismQuantity: '1',
+    media: [
+      {
+        localId: 'photo-1',
+        image: {
+          $type: 'blob',
+          ref: { $link: FAKE_CID },
+          mimeType: 'image/jpeg',
+          size: 1000,
+        },
+      },
+    ],
+    photoMetadata,
+  };
+  const remainder = { surveyTargetUri: TARGET, organismQuantity: '9' };
+
+  async function post(occurrences: unknown[]) {
+    return callPost({
+      request: makeRequest({
+        ...baseSurveyBody,
+        gpsBbox: { north: '38', south: '36', east: '-122', west: '-124' },
+        eventDate: '2026-05-01T10:00:00.000Z',
+        occurrences,
+      }),
+      locals: { did: DID },
+    } as unknown as Parameters<typeof POST>[0]);
+  }
+
+  function occRecords() {
+    return putsTo(OCC_NSID).map((w) => w.record as Record<string, unknown>);
+  }
+
+  test("puts the photo's date and position on the occurrence it documents", async () => {
+    const resp = await post([remainder, carved]);
+    expect(resp.status).toBe(200);
+    const documented = occRecords().find((r) => r.media);
+    expect(documented).toMatchObject(photoMetadata);
+  });
+
+  test('leaves the remainder with the survey-derived values', async () => {
+    await post([remainder, carved]);
+    const rest = occRecords().find((r) => !r.media);
+    expect(rest).toMatchObject({
+      eventDate: '2026-05-01',
+      decimalLatitude: '37.0000000',
+      decimalLongitude: '-123.0000000',
+    });
+  });
+
+  test('rejects malformed photo metadata', async () => {
+    const resp = await post([
+      { ...carved, photoMetadata: { decimalLatitude: '95' } },
+    ]);
+    expect(resp.status).toBe(422);
+  });
+
+  test('rejects a photo date in the future', async () => {
+    const resp = await post([
+      { ...carved, photoMetadata: { eventDate: '2999-01-01' } },
+    ]);
+    expect(resp.status).toBe(422);
+  });
+});
+
 describe('GET /api/surveys', () => {
   const SURVEY_URI = `at://${DID}/bio.cuanto.survey/s1`;
   const INCIDENTAL_URI = `at://${DID}/bio.lexicons.temp.v0-1.occurrence/occ-incidental`;

@@ -1,6 +1,7 @@
 <script lang="ts">
 import { getPendingPhoto } from '$lib/offline/db';
 import type { DocumentPhoto } from '$lib/targetOccurrences';
+import { cn } from '$lib/utils';
 
 interface Props {
   photo: DocumentPhoto;
@@ -49,8 +50,8 @@ const src = $derived(photo.url ?? objectUrl);
   <img
     {src}
     alt={photo.alt ?? 'Photo of documented individuals'}
-    class="{className} rounded object-cover"
+    class={cn('rounded object-cover', className)}
   />
 {:else}
-  <div class="{className} bg-muted rounded"></div>
+  <div class={cn('bg-muted rounded', className)}></div>
 {/if}

@@ -6,6 +6,7 @@ import type { Main as AtSurvey } from '$lib/lexicons/bio/cuanto/survey.defs.js';
 import type { Main as AtSurveyProtocol } from '$lib/lexicons/bio/cuanto/surveyProtocol.defs.js';
 import type { Main as AtOccurrence } from '$lib/lexicons/bio/lexicons/temp/v0-1/occurrence.defs.js';
 import logger from '$lib/logger';
+import type { PhotoMetadata } from '$lib/photoMetadata';
 import type { RemarkInput } from '$lib/remarks';
 import type { IncidentalOccurrence } from '$lib/surveys';
 import type { DocumentPhoto } from '$lib/targetOccurrences';
@@ -135,6 +136,9 @@ export interface PendingSurvey {
     // into the localStorage write-ahead log, so the bytes live in the
     // pending-photos store. See PendingPhoto.
     photos?: DocumentPhoto[];
+    // When and where its photo was taken, if the surveyor chose to use that
+    // instead of the survey's date and location (#112).
+    photoMetadata?: PhotoMetadata;
   }[];
   incidentals?: IncidentalOccurrence[];
   gpsTrack?: GpsTrackPoint[];

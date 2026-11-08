@@ -10,6 +10,7 @@ import { beforeNavigate, goto, replaceState } from '$app/navigation';
 import { signInHref } from '$lib/auth/signin';
 import * as Alert from '$lib/components/alert';
 import Button from '$lib/components/Button.svelte';
+import GeoMap from '$lib/components/GeoMap.svelte';
 import LocationPicker from '$lib/components/LocationPicker.svelte';
 import PhotoThumb from '$lib/components/PhotoThumb.svelte';
 import SurveyLocationEditor, {
@@ -81,6 +82,7 @@ import {
   uploadOccurrencePhotos,
   uploadPendingSurvey,
 } from '$lib/offline/upload';
+import { type PhotoMetadata, readPhotoMetadata } from '$lib/photoMetadata';
 import { LOCATION_COMBOBOX_THRESHOLD } from '$lib/places';
 import {
   REMARK_MAX_BYTES,
@@ -126,6 +128,7 @@ type TargetEntry = {
   localId?: string;
   organismQuantity: string;
   photos: DocumentPhoto[];
+  photoMetadata?: PhotoMetadata;
 };
 
 // Read locally so it works offline; the server never sees a draft's bytes until
@@ -430,6 +433,7 @@ let documented = $state<Record<string, DocumentedOccurrence[]>>(
             localId: occ.localId,
             organismQuantity: occ.organismQuantity ?? '0',
             photos: occ.photos ?? [],
+            ...(occ.photoMetadata ? { photoMetadata: occ.photoMetadata } : {}),
           });
         }
         return m;
@@ -625,13 +629,18 @@ let occurrenceRemarkError = $state<string | null>(null);
 
 // A photo picked and stored, waiting for its count and alt text. `addTo` names
 // the documented occurrence it joins, or null to document new individuals.
+// `metadata` is what its EXIF says about when and where it was taken, read only
+// for a photo documenting new individuals: a further photo of the same ones
+// leaves their occurrence as it is (#112).
 type PendingDocument = {
   photo: DocumentPhoto;
   addTo: string | null;
+  metadata?: PhotoMetadata;
 };
 let pendingDocument = $state<PendingDocument | null>(null);
 let documentCount = $state('1');
 let documentAlt = $state('');
+let usePhotoMetadata = $state(true);
 let photoError = $state<string | null>(null);
 let photoInput = $state<HTMLInputElement | null>(null);
 let photoAddTo: string | null = null;
@@ -806,6 +815,7 @@ function buildNewSurveyPayload(complete: boolean): PendingSurvey {
       ...(entry.localId
         ? { localId: entry.localId, photos: entry.photos }
         : {}),
+      ...(entry.photoMetadata ? { photoMetadata: entry.photoMetadata } : {}),
       ...(entry === holder && occurrenceRemarks[t.atUri]
         ? { remark: $state.snapshot(occurrenceRemarks[t.atUri]) }
         : {}),
@@ -1122,6 +1132,7 @@ async function buildEditPayload() {
         organismQuantity: entry.organismQuantity,
         ...(entry === holder ? heldRemarkEdit(t.atUri, entry.atUri) : {}),
         ...(await mediaEdit(entry)),
+        ...(entry.photoMetadata ? { photoMetadata: entry.photoMetadata } : {}),
       });
     }
   }
@@ -1556,8 +1567,9 @@ async function onPhotoPicked() {
   }
   const localId = crypto.randomUUID();
   let mimeType: string | null;
+  let bytes: ArrayBuffer;
   try {
-    const bytes = await file.arrayBuffer();
+    bytes = await file.arrayBuffer();
     // file.type comes from the extension, and the server refuses a body that
     // doesn't match what it's sent as. Caught later than this, that refusal
     // would hold the whole survey in the queue on every retry.
@@ -1577,7 +1589,10 @@ async function onPhotoPicked() {
     photoError = 'Could not save this photo on your device.';
     return;
   }
-  const aspectRatio = await readAspectRatio(file);
+  const [aspectRatio, metadata] = await Promise.all([
+    readAspectRatio(file),
+    addTo ? null : readPhotoMetadata(bytes),
+  ]);
   // Reading a large photo takes long enough to close the sheet, or open another
   // target's, and the photo belongs to neither.
   if (!sheetOpen || selectedTarget !== target) {
@@ -1592,9 +1607,11 @@ async function onPhotoPicked() {
       ...(aspectRatio ? { aspectRatio } : {}),
     },
     addTo,
+    ...(metadata ? { metadata } : {}),
   };
   documentCount = '1';
   documentAlt = '';
+  usePhotoMetadata = true;
 }
 
 function confirmPendingDocument() {
@@ -1602,6 +1619,9 @@ function confirmPendingDocument() {
   const uri = selectedTarget.atUri;
   const alt = documentAlt.trim();
   const { addTo } = pendingDocument;
+  const photoMetadata = usePhotoMetadata
+    ? $state.snapshot(pendingDocument.metadata)
+    : undefined;
   // The input's maxlength counts characters; the lexicon's limit is in UTF-8
   // bytes, and a queued survey the API rejects for it would never upload.
   if (remarkByteLength(alt) > ALT_MAX_BYTES) {
@@ -1631,6 +1651,7 @@ function confirmPendingDocument() {
       parseInt(documentCount, 10),
       photo,
       crypto.randomUUID(),
+      photoMetadata,
     ),
   );
 }
@@ -2367,7 +2388,52 @@ function displayCount(qty: undefined | string | number) {
 <!-- A picked photo gets the whole sheet, so its buttons are the only ones on offer. -->
 {#snippet photoStep(pending: PendingDocument)}
   <div class="flex flex-col gap-4">
-    <PhotoThumb photo={pending.photo} class="h-40 w-40" />
+    <div class="grid grid-cols-2 gap-2">
+      <!-- Contained rather than cropped, so the whole photo can be checked. -->
+      <PhotoThumb
+        photo={pending.photo}
+        class="aspect-square w-full bg-muted object-contain"
+      />
+      <!-- Coordinates alone can't be checked; a map shows whether they're right. -->
+      {#if pending.metadata?.decimalLatitude && pending.metadata.decimalLongitude}
+        <!-- Keyed: the map centres itself only when it mounts, and another
+             photo can replace this one while it shows. -->
+        {#key pending.photo.localId}
+          <div class="aspect-square" data-testid="photo-location-map">
+            <GeoMap
+              class="h-full"
+              latitude={pending.metadata.decimalLatitude}
+              longitude={pending.metadata.decimalLongitude}
+              zoom={15}
+            />
+          </div>
+        {/key}
+      {/if}
+    </div>
+    {#if pending.metadata}
+      {@const { eventDate, decimalLatitude, decimalLongitude } = pending.metadata}
+      {@const uncertainty = pending.metadata.coordinateUncertaintyInMeters}
+      <div class="flex flex-col gap-1 text-sm">
+        <label class="flex items-center gap-2">
+          <Checkbox bind:checked={usePhotoMetadata} />
+          <!-- Names only what the photo has, so it promises nothing it can't set. -->
+          Use this photo's {[eventDate && 'date', decimalLatitude && 'location']
+            .filter(Boolean)
+            .join(' and ')}
+        </label>
+        <!-- As recorded: converting it to this device's time zone would show a
+             time the photo wasn't taken at. -->
+        {#if eventDate}
+          <p class="text-muted-foreground mb-0">{eventDate.replace('T', ' ')}</p>
+        {/if}
+        {#if decimalLatitude && decimalLongitude}
+          {@const accuracy = uncertainty !== undefined ? ` (±${uncertainty} m)` : ''}
+          <p class="text-muted-foreground">
+            {Number(decimalLatitude).toFixed(5)}, {Number(decimalLongitude).toFixed(5)}{accuracy}
+          </p>
+        {/if}
+      </div>
+    {/if}
     {#if !pending.addTo}
       <div class="flex flex-col gap-2">
         <Label for="document-count">How many individuals does it show?</Label>

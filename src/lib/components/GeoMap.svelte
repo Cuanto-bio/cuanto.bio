@@ -9,6 +9,7 @@ import {
   osmStyle,
 } from '$lib/map/osmStyle';
 import { setTrackLayer } from '$lib/map/terraDrawSetup';
+import { cn } from '$lib/utils';
 
 type BboxProp = { north: string; south: string; east: string; west: string };
 type TrackPoint = { lat: number; lng: number };
@@ -209,4 +210,8 @@ $effect(() => {
 });
 </script>
 
-<div bind:this={container} data-testid="geo-map" class="h-40 w-full rounded {className}"></div>
+<div
+  bind:this={container}
+  data-testid="geo-map"
+  class={cn('h-40 w-full rounded', className)}
+></div>

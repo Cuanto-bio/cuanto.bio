@@ -954,6 +954,92 @@ describe('PUT /api/surveys/[handle]/[rkey] — occurrence metadata', () => {
   });
 });
 
+describe('PUT /api/surveys/[handle]/[rkey] — photo metadata (#112)', () => {
+  const photoMetadata = {
+    eventDate: '2026-04-30T09:41:07-07:00',
+    decimalLatitude: '37.8715000',
+    decimalLongitude: '-122.2730000',
+    coordinateUncertaintyInMeters: 5,
+  };
+
+  function occurrenceRecordWritten(): Record<string, unknown> {
+    return putsTo(OCC_NSID)[0]?.record as Record<string, unknown>;
+  }
+
+  test('a photo just documenting an existing occurrence sets its metadata', async () => {
+    vi.mocked(getSurveyDetailByHandleAndRkey).mockResolvedValue({
+      ...FAKE_SURVEY,
+      occurrences: [
+        {
+          atUri: OCC_URI,
+          record: {
+            $type: 'bio.lexicons.temp.v0-1.occurrence',
+            eventID: SURVEY_URI,
+            surveyTargetID: TARGET_URI,
+            eventDate: '1999-01-01',
+            decimalLatitude: '1.1111111',
+            decimalLongitude: '2.2222222',
+            coordinateUncertaintyInMeters: 42,
+            organismQuantity: '3',
+            organismQuantityType: 'individuals',
+          },
+          identification: undefined,
+        },
+      ],
+    } as never);
+    const resp = await callPut(DID, {
+      ...basePutBody,
+      occurrences: [
+        {
+          atUri: OCC_URI,
+          surveyTargetUri: TARGET_URI,
+          organismQuantity: '3',
+          photoMetadata,
+        },
+      ],
+    });
+    expect(resp.status).toBe(200);
+    expect(occurrenceRecordWritten()).toMatchObject(photoMetadata);
+  });
+
+  test('a new occurrence gets its photo metadata', async () => {
+    vi.mocked(getSurveyDetailByHandleAndRkey).mockResolvedValue(
+      FAKE_SURVEY as never,
+    );
+    const resp = await callPut(DID, {
+      ...basePutBody,
+      occurrences: [
+        {
+          localId: 'carved-1',
+          surveyTargetUri: TARGET_URI,
+          organismQuantity: '1',
+          photoMetadata,
+        },
+      ],
+    });
+    expect(resp.status).toBe(200);
+    expect(occurrenceRecordWritten()).toMatchObject(photoMetadata);
+  });
+
+  test('rejects malformed photo metadata', async () => {
+    vi.mocked(getSurveyDetailByHandleAndRkey).mockResolvedValue(
+      FAKE_SURVEY as never,
+    );
+    const resp = await callPut(DID, {
+      ...basePutBody,
+      occurrences: [
+        {
+          localId: 'carved-1',
+          surveyTargetUri: TARGET_URI,
+          organismQuantity: '1',
+          photoMetadata: { coordinateUncertaintyInMeters: -3 },
+        },
+      ],
+    });
+    expect(resp.status).toBe(422);
+  });
+});
+
 describe('PUT /api/surveys/[handle]/[rkey] — eventDate validation', () => {
   beforeEach(() => {
     vi.useFakeTimers();

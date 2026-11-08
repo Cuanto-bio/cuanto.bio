@@ -6,6 +6,7 @@
 // https://tangled.org/cuanto.bio/cuanto.bio/issues/110
 
 import type { OccurrenceMedia } from '$lib/offline/db';
+import type { PhotoMetadata } from '$lib/photoMetadata';
 
 /** The most media refs bio.lexicons.temp.v0-1.occurrence allows. */
 export const MAX_PHOTOS_PER_OCCURRENCE = 10;
@@ -29,6 +30,9 @@ export interface DocumentedOccurrence {
   atUri?: string;
   organismQuantity: string;
   photos: DocumentPhoto[];
+  // The date and position read from the photo that documented it, if the
+  // surveyor chose to use them. Only sent on the save that documents it.
+  photoMetadata?: PhotoMetadata;
 }
 
 export interface TargetOccurrences {
@@ -96,13 +100,15 @@ export function clampDocumentCount(k: number, remainder: number) {
  * splits off a new occurrence. K equal to it means the remainder occurrence
  * itself gains the photo, so there is no zero-quantity record left behind; that
  * covers photographing the only individual of a target. With no remainder the
- * new occurrence adds to the total.
+ * new occurrence adds to the total. `photoMetadata` goes on the occurrence
+ * either way.
  */
 export function documentIndividuals(
   state: TargetOccurrences,
   k: number,
   photo: DocumentPhoto,
   localId: string,
+  photoMetadata?: PhotoMetadata,
 ): TargetOccurrences {
   const count = clampDocumentCount(k, state.remainder);
   const absorbs = count === state.remainder;
@@ -111,6 +117,7 @@ export function documentIndividuals(
     ...(absorbs && state.remainderUri ? { atUri: state.remainderUri } : {}),
     organismQuantity: String(count),
     photos: [photo],
+    ...(photoMetadata ? { photoMetadata } : {}),
   };
   return {
     // Individuals not counted yet come from outside the remainder.

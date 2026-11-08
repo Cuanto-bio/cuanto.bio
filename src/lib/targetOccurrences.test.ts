@@ -107,6 +107,26 @@ describe('documentIndividuals', () => {
     expect(targetTotal(next)).toBe(10);
   });
 
+  test("carries the photo's metadata onto the occurrence it documents", () => {
+    const photoMetadata = { eventDate: '2026-06-14' };
+    const split = documentIndividuals(
+      { remainder: 10, documented: [] },
+      1,
+      photo,
+      'occ1',
+      photoMetadata,
+    );
+    expect(split.documented[0].photoMetadata).toEqual(photoMetadata);
+    const absorbed = documentIndividuals(
+      { remainder: 1, remainderUri: 'at://occ', documented: [] },
+      1,
+      photo,
+      'occ1',
+      photoMetadata,
+    );
+    expect(absorbed.documented[0].photoMetadata).toEqual(photoMetadata);
+  });
+
   test('K equal to the remainder absorbs it, carrying its atUri', () => {
     const next = documentIndividuals(
       { remainder: 3, remainderUri: 'at://occ', documented: [] },

@@ -6,6 +6,8 @@
 // `occurrences.geom` column, which `insertOccurrence` derives from
 // `decimalLatitude`/`decimalLongitude`.
 
+import type { PhotoMetadata } from '$lib/photoMetadata';
+
 export type GpsBbox = {
   north: string;
   south: string;
@@ -147,6 +149,29 @@ export function mergeOccurrenceMetadata(
       : {}),
     ...(meta.coordinateUncertaintyInMeters !== undefined
       ? { coordinateUncertaintyInMeters: meta.coordinateUncertaintyInMeters }
+      : {}),
+  };
+}
+
+// Layers what a photo says about the occurrence it documents over the
+// survey-derived metadata (https://tangled.org/cuanto.bio/cuanto.bio/issues/112).
+// The surveyor confirmed these values for this occurrence, so they win, even
+// over values already on the record. As in mergeOccurrenceMetadata the
+// coordinates are one unit: a photo's position never keeps the survey's
+// uncertainty, which describes a different location.
+export function applyPhotoMetadata(
+  base: OccurrenceMetadata,
+  photo: PhotoMetadata | undefined,
+): OccurrenceMetadata {
+  if (!photo) return base;
+  const eventDate = photo.eventDate ?? base.eventDate;
+  if (photo.decimalLatitude === undefined) return { ...base, eventDate };
+  return {
+    eventDate,
+    decimalLatitude: photo.decimalLatitude,
+    decimalLongitude: photo.decimalLongitude,
+    ...(photo.coordinateUncertaintyInMeters !== undefined
+      ? { coordinateUncertaintyInMeters: photo.coordinateUncertaintyInMeters }
       : {}),
   };
 }

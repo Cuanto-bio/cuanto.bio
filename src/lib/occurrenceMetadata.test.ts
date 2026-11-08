@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import {
+  applyPhotoMetadata,
   mergeOccurrenceMetadata,
   occurrenceMetadataFromSurveyInput,
   surveyEventDateToOccurrenceDate,
@@ -136,5 +137,47 @@ describe('mergeOccurrenceMetadata', () => {
   test('fills eventDate from meta when existing eventDate is blank', () => {
     const out = mergeOccurrenceMetadata({ eventDate: '' }, meta);
     expect(out.eventDate).toBe('2026-02-03');
+  });
+});
+
+describe('applyPhotoMetadata', () => {
+  const base = {
+    eventDate: '2026-06-14',
+    decimalLatitude: '37.0000000',
+    decimalLongitude: '-123.0000000',
+    coordinateUncertaintyInMeters: 150000,
+  };
+
+  test('without photo metadata the survey-derived values stand', () => {
+    expect(applyPhotoMetadata(base, undefined)).toEqual(base);
+  });
+
+  test("a photo's date replaces the survey's, leaving its coordinates", () => {
+    expect(
+      applyPhotoMetadata(base, { eventDate: '2026-06-14T09:41:07-07:00' }),
+    ).toEqual({ ...base, eventDate: '2026-06-14T09:41:07-07:00' });
+  });
+
+  test("a photo's position replaces the survey's, uncertainty and all", () => {
+    expect(
+      applyPhotoMetadata(base, {
+        decimalLatitude: '37.8715000',
+        decimalLongitude: '-122.2730000',
+      }),
+    ).toEqual({
+      eventDate: '2026-06-14',
+      decimalLatitude: '37.8715000',
+      decimalLongitude: '-122.2730000',
+    });
+  });
+
+  test("a photo's accuracy becomes the coordinate uncertainty", () => {
+    expect(
+      applyPhotoMetadata(base, {
+        decimalLatitude: '37.8715000',
+        decimalLongitude: '-122.2730000',
+        coordinateUncertaintyInMeters: 5,
+      }).coordinateUncertaintyInMeters,
+    ).toBe(5);
   });
 });

@@ -12,9 +12,11 @@ import * as Place from '$lib/lexicons/org/atgeo/place';
 import type { Main as AtgeoPlace } from '$lib/lexicons/org/atgeo/place.defs';
 import { type MediaInput, validateOccurrenceMedia } from '$lib/media';
 import {
+  applyPhotoMetadata,
   type OccurrenceMetadata,
   occurrenceMetadataFromSurveyInput,
 } from '$lib/occurrenceMetadata';
+import type { PhotoMetadata } from '$lib/photoMetadata';
 import { type RemarkInput, validateRemark } from '$lib/remarks';
 import sql from '$lib/server/db';
 import { getIdentificationsForOccurrences } from '$lib/server/db/identifications';
@@ -40,7 +42,10 @@ import {
   planRemark,
   remarkLicenseResolver,
 } from '$lib/server/survey-records';
-import { eventDateIsInFuture } from '$lib/server/survey-validation';
+import {
+  eventDateIsInFuture,
+  photoMetadataError,
+} from '$lib/server/survey-validation';
 import { SurveyWritePlan } from '$lib/server/survey-write-plan';
 import type { IncidentalInput } from '$lib/surveys';
 import { surveyTargetUriFor } from '$lib/surveyTargets';
@@ -93,6 +98,9 @@ type OccurrenceInput = {
   // Photos, already uploaded as blobs. Their media records are written here,
   // before the occurrence, so it never names a record that does not exist.
   media?: MediaInput[];
+  // When and where its photo was taken, which the surveyor chose to use for
+  // this occurrence instead of the survey's date and location (#112).
+  photoMetadata?: PhotoMetadata;
 };
 
 type TrackInput = {
@@ -239,7 +247,7 @@ async function planNewOccurrence(
   );
 
   const occurrenceRecord = Occurrence.$build({
-    ...occMeta,
+    ...applyPhotoMetadata(occMeta, inputOcc.photoMetadata),
     eventID: surveyUri as l.AtUriString,
     // References the surveyor's own durable surveyTarget (not the protocol
     // author's protocolTarget that the client sent).
@@ -347,6 +355,13 @@ async function postSurvey(request: Request, did: string) {
         `occurrences[${i}].media`,
       );
       if (mediaError) throw error(422, mediaError);
+    }
+    if (occ.photoMetadata != null) {
+      const metadataError = photoMetadataError(
+        occ.photoMetadata,
+        `occurrences[${i}].photoMetadata`,
+      );
+      if (metadataError) throw error(422, metadataError);
     }
   }
 

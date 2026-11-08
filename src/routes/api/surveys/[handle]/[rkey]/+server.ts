@@ -17,9 +17,11 @@ import {
   validateOccurrenceMedia,
 } from '$lib/media';
 import {
+  applyPhotoMetadata,
   mergeOccurrenceMetadata,
   occurrenceMetadataFromSurveyInput,
 } from '$lib/occurrenceMetadata';
+import type { PhotoMetadata } from '$lib/photoMetadata';
 import { type RemarkInput, validateRemark } from '$lib/remarks';
 import {
   deleteIdentificationsByOccurrenceUris,
@@ -53,7 +55,10 @@ import {
   planRemark,
   remarkLicenseResolver,
 } from '$lib/server/survey-records';
-import { eventDateIsInFuture } from '$lib/server/survey-validation';
+import {
+  eventDateIsInFuture,
+  photoMetadataError,
+} from '$lib/server/survey-validation';
 import { SurveyWritePlan } from '$lib/server/survey-write-plan';
 import { surveyTargetUriFor } from '$lib/surveyTargets';
 import { generateTid, occurrenceRkey } from '$lib/tid';
@@ -246,6 +251,10 @@ type OccurrenceEditInput = {
   // list: existing ones as refs, new ones as uploaded blobs. A photo left out of
   // it is deleted once the occurrence stops naming it.
   media?: MediaInput[];
+  // When and where the photo that just documented this occurrence was taken,
+  // which the surveyor chose to use. Replaces its date and location, even
+  // ones already on the record (#112).
+  photoMetadata?: PhotoMetadata;
 };
 
 type IncidentalEditInput = {
@@ -353,6 +362,13 @@ async function putSurvey(
         new Set(existing?.record.media?.map((m) => m.uri)),
       );
       if (mediaError) error(422, mediaError);
+    }
+    if (occ.photoMetadata != null) {
+      const metadataError = photoMetadataError(
+        occ.photoMetadata,
+        `occurrences[${i}].photoMetadata`,
+      );
+      if (metadataError) error(422, metadataError);
     }
   }
 
@@ -524,7 +540,10 @@ async function putSurvey(
           (o) => o.atUri === occ.atUri,
         );
         const occRecord = Occurrence.$build({
-          ...mergeOccurrenceMetadata(existingOcc?.record, occMeta),
+          ...applyPhotoMetadata(
+            mergeOccurrenceMetadata(existingOcc?.record, occMeta),
+            occ.photoMetadata,
+          ),
           eventID: survey.atUri as l.AtUriString,
           surveyTargetID: surveyTargetUriFor(
             did,
@@ -608,7 +627,7 @@ async function putSurvey(
         occ.media ?? [],
       );
       const occRecord = Occurrence.$build({
-        ...occMeta,
+        ...applyPhotoMetadata(occMeta, occ.photoMetadata),
         eventID: survey.atUri as l.AtUriString,
         surveyTargetID: surveyTargetUriFor(
           did,
