@@ -6,21 +6,26 @@ an emerging standard format for sharing biodiversity survey data developed by
 
 ## Files
 
-| File                  | Description                                                              |
-|-----------------------|--------------------------------------------------------------------------|
-| `datapackage.json`    | Package metadata and resource definitions                                |
-| `event.csv`           | One row per survey (temporal and spatial context, remarks)               |
-| `survey.csv`          | Survey-specific fields extending each event (effort, protocol, duration) |
-| `protocol.csv`        | The sampling protocol used in this export                                |
-| `survey-protocol.csv` | Links surveys to the protocol                                            |
-| `survey-target.csv`   | Taxa targeted in each survey                                             |
-| `occurrence.csv`      | Detections and non-detections of target taxa                             |
+| File                     | Description                                                              |
+|--------------------------|--------------------------------------------------------------------------|
+| `datapackage.json`       | Package metadata and resource definitions                                |
+| `event.csv`              | One row per survey (temporal and spatial context, remarks)               |
+| `survey.csv`             | Survey-specific fields extending each event (effort, protocol, duration) |
+| `protocol.csv`           | The sampling protocol used in this export                                |
+| `survey-protocol.csv`    | Links surveys to the protocol                                            |
+| `survey-target.csv`      | Taxa targeted in each survey                                             |
+| `occurrence.csv`         | Detections and non-detections of target taxa, and incidental detections  |
+| `media.csv`              | Photos documenting occurrences                                           |
+| `occurrence-media.csv`   | Links photos to the occurrences they document                            |
+| `usage-policy.csv`       | The licenses photos are published under                                  |
+| `media-usage-policy.csv` | Links photos to their license                                            |
 
 ## Notes
 
-Incidental observations not linked to a survey target are excluded from
-`occurrence.csv`. Only occurrences explicitly recorded against one of the
-protocol's targets appear in the export.
+`occurrence.csv` also holds incidental observations: organisms a surveyor
+recorded during a survey that are not one of its targets. Their
+`surveyTargetID` is empty, and since nobody was looking for them, their absence
+from other surveys means nothing.
 
 Non-detections (`occurrenceStatus: notDetected`) are only reported for targets
 whose validity window contains the survey date: from the target's `createdAt`
@@ -39,6 +44,12 @@ it is always `false`.
 about a survey or an occurrence. The app lets remarks use a small markdown
 subset (`**bold**`, `*italic*`, `_italic_`); those markers are removed here,
 so the text can differ slightly from the source remark record.
+
+Each photo appears once in `media.csv`, even when it documents more than one
+occurrence; `occurrence-media.csv` has a row for each pair. `accessURI` is a
+URL that serves the image, and `description` holds the surveyor's alt text.
+A photo the surveyor gave no license has no row in `media-usage-policy.csv`.
+Each usage policy is identified by its license URI.
 
 Text values are exported as written. A spreadsheet application may treat a
 value that begins with `=`, `+`, `-`, or `@` as a formula, so import the CSV

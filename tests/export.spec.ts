@@ -22,6 +22,7 @@ const EXPORT_HANDLE = 'user-export-spec';
 const OTHER_DID = 'did:test:export-spec-other';
 // Matches the value playwright.config.ts hands the dev server.
 const TAP_PASSWORD = 'devpassword';
+const MEDIA_CID = 'bafyreids4hmf6hmplkmcvjn57gqxq3gj2lspkutktkj4w53hnnqavtcr34';
 
 // Decompresses a gzip tar buffer and returns a map of filename -> content.
 async function extractTarGz(buffer: Buffer): Promise<Map<string, string>> {
@@ -147,6 +148,44 @@ async function seedRemark(
     UPDATE ${sql(subjectTable)}
     SET record = record || ${sql.json({ [`${tableTerm}ID`]: remarkUri })}
     WHERE at_uri = ${referencedFrom}
+  `;
+}
+
+// Seeds a photo (bio.lexicons.temp.v0-1.media) in ownerDid's repo, returning
+// a strong ref to it for an occurrence's media array.
+async function seedMedia(
+  sql: Sql,
+  ownerDid: string,
+  rkey: string,
+  { alt, license }: { alt?: string; license?: string } = {},
+) {
+  const uri = `at://${ownerDid}/bio.lexicons.temp.v0-1.media/${rkey}`;
+  const record = {
+    $type: 'bio.lexicons.temp.v0-1.media',
+    image: {
+      $type: 'blob',
+      ref: { $link: `bafkrei${rkey}` },
+      mimeType: 'image/jpeg',
+      size: 1234,
+    },
+    ...(alt ? { alt } : {}),
+    ...(license ? { license } : {}),
+  };
+  await sql`
+    INSERT INTO media (at_uri, did, rkey, cid, record)
+    VALUES (${uri}, ${ownerDid}, ${rkey}, ${MEDIA_CID}, ${sql.json(record)})
+  `;
+  return { uri, cid: MEDIA_CID };
+}
+
+async function setOccurrenceMedia(
+  sql: Sql,
+  occUri: string,
+  media: { uri: string; cid: string }[],
+) {
+  await sql`
+    UPDATE occurrences SET record = record || ${sql.json({ media })}
+    WHERE at_uri = ${occUri}
   `;
 }
 
@@ -631,6 +670,124 @@ test.describe('DwC-DP export endpoint', () => {
     expect(remarksByOccurrenceID.get(wrongSubject.occUri)).toBe('');
     expect(remarksByOccurrenceID.get(wrongTerm.occUri)).toBe('');
     expect(remarksByOccurrenceID.get(bare.occUri)).toBe('');
+  });
+
+  test('exports photos as media linked to their occurrences', async ({
+    context,
+    sql,
+  }) => {
+    await context.addCookies([await sessionCookie(EXPORT_DID)]);
+    const { protocolRkey } = await seedProtocol(sql, EXPORT_DID);
+    const protocolUri = `at://${EXPORT_DID}/bio.cuanto.surveyProtocol/${protocolRkey}`;
+    const { surveyAtUri } = await seedSurvey(sql, EXPORT_DID, protocolUri);
+    const ccBy = 'https://creativecommons.org/licenses/by/4.0/';
+
+    const bee = await seedMedia(sql, EXPORT_DID, 'mediabee', {
+      alt: 'A bee, on a poppy',
+      license: ccBy,
+    });
+    const flower = await seedMedia(sql, EXPORT_DID, 'mediaflower', {
+      license: ccBy,
+    });
+    const unlicensed = await seedMedia(sql, EXPORT_DID, 'medianolicense');
+    // Someone else's photo: a strong ref can name any record, but publishing
+    // it would credit and license it under the surveyor's name.
+    const foreign = await seedMedia(sql, OTHER_DID, 'mediaforeign', {
+      license: ccBy,
+    });
+
+    const targeted = await seedOccurrence(
+      sql,
+      EXPORT_DID,
+      surveyAtUri,
+      protocolUri,
+      `at://${EXPORT_DID}/bio.cuanto.protocolTarget/mediatargeta`,
+    );
+    // A ref listed twice still documents the occurrence once.
+    await setOccurrenceMedia(sql, targeted.occUri, [bee, flower, foreign, bee]);
+    // A targeted occurrence whose surveyTarget isn't indexed has no row in
+    // occurrence.csv, so a link to it would dangle.
+    const orphaned = await seedOccurrence(
+      sql,
+      EXPORT_DID,
+      surveyAtUri,
+      protocolUri,
+      `at://${EXPORT_DID}/bio.cuanto.protocolTarget/mediatargetorphan`,
+    );
+    await sql`
+      DELETE FROM survey_targets
+      WHERE at_uri = ${`at://${EXPORT_DID}/bio.cuanto.surveyTarget/mediatargetorphan`}
+    `;
+    await setOccurrenceMedia(sql, orphaned.occUri, [flower]);
+    // One photo can document two occurrences; it is still one media row.
+    const incidental = await seedIncidentalOccurrence(
+      sql,
+      EXPORT_DID,
+      surveyAtUri,
+      'https://www.gbif.org/species/2878688',
+      'Quercus agrifolia',
+    );
+    await setOccurrenceMedia(sql, incidental.occUri, [bee, unlicensed]);
+
+    const response = await context.request.get(
+      `/api/protocols/${EXPORT_HANDLE}/${protocolRkey}/export`,
+    );
+    expect(response.status()).toBe(200);
+    const files = await extractTarGz(Buffer.from(await response.body()));
+
+    const dp = JSON.parse(files.get('datapackage.json')!) as {
+      resources: { name: string; path: string }[];
+    };
+    for (const name of [
+      'media',
+      'occurrence-media',
+      'usage-policy',
+      'media-usage-policy',
+    ]) {
+      const resource = dp.resources.find((r) => r.name === name);
+      expect(resource, `${name} resource`).toBeDefined();
+      expect(files.has(resource!.path), `${resource!.path} file`).toBe(true);
+    }
+
+    const mediaCsv = files.get('media.csv')!;
+    const mediaHeader = mediaCsv.split('\n')[0].split(',');
+    const mediaByID = new Map(
+      csvRows(mediaCsv).map((fields) => [
+        fields[mediaHeader.indexOf('mediaID')],
+        fields,
+      ]),
+    );
+    expect([...mediaByID.keys()].sort()).toEqual(
+      [bee.uri, flower.uri, unlicensed.uri].sort(),
+    );
+    const beeRow = mediaByID.get(bee.uri)!;
+    expect(beeRow[mediaHeader.indexOf('description')]).toBe(
+      'A bee, on a poppy',
+    );
+    const accessURI = new URL(beeRow[mediaHeader.indexOf('accessURI')]);
+    expect(accessURI.pathname).toBe('/api/blobs/image');
+    expect(accessURI.searchParams.get('did')).toBe(EXPORT_DID);
+    expect(accessURI.searchParams.get('cid')).toBe('bafkreimediabee');
+
+    expect(
+      csvRows(files.get('occurrence-media.csv')!)
+        .map((fields) => fields.join(' '))
+        .sort(),
+    ).toEqual(
+      [
+        `${bee.uri} ${targeted.occUri}`,
+        `${flower.uri} ${targeted.occUri}`,
+        `${bee.uri} ${incidental.occUri}`,
+        `${unlicensed.uri} ${incidental.occUri}`,
+      ].sort(),
+    );
+
+    expect(csvRows(files.get('usage-policy.csv')!)).toEqual([[ccBy, ccBy]]);
+    expect(
+      csvRows(files.get('media-usage-policy.csv')!)
+        .map((fields) => fields.join(' '))
+        .sort(),
+    ).toEqual([`${ccBy} ${bee.uri}`, `${ccBy} ${flower.uri}`].sort());
   });
 
   // Issue #41: once the row survives a delete, event ordering starts to matter.

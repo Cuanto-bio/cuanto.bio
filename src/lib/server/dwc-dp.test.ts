@@ -1,13 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import type { Protocol } from '$lib/offline/db.js';
+import type { MediaExportRow } from './db/media.js';
 import type { OccurrenceExportRow, SurveyExportRow } from './db/surveys.js';
 import {
   buildDatapackageJson,
+  buildMediaUsagePolicyCsvLine,
+  buildOccurrenceMediaCsvLine,
   buildProtocolCsvLine,
   buildSurveyProtocolCsvLine,
+  buildUsagePolicyCsvLine,
   csvEscape,
   EVENT_COLUMNS,
+  exportedMediaUris,
+  MEDIA_COLUMNS,
+  MEDIA_USAGE_POLICY_COLUMNS,
+  mediaRowToCsvLine,
   OCCURRENCE_COLUMNS,
+  OCCURRENCE_MEDIA_COLUMNS,
   occurrenceRowToCsvLine,
   PROTOCOL_COLUMNS,
   SURVEY_COLUMNS,
@@ -16,8 +25,16 @@ import {
   surveyRowToEventCsvLine,
   surveyRowToSurveyCsvLine,
   surveyTargetRowToCsvLine,
+  USAGE_POLICY_COLUMNS,
 } from './dwc-dp.js';
-import { EVENT_SCHEMA, OCCURRENCE_SCHEMA } from './dwc-dp-schemas.js';
+import {
+  EVENT_SCHEMA,
+  MEDIA_SCHEMA,
+  MEDIA_USAGE_POLICY_SCHEMA,
+  OCCURRENCE_MEDIA_SCHEMA,
+  OCCURRENCE_SCHEMA,
+  USAGE_POLICY_SCHEMA,
+} from './dwc-dp-schemas.js';
 
 // Splits a CSV line respecting RFC 4180 quoting rules.
 function parseCsvLine(line: string): string[] {
@@ -64,6 +81,10 @@ describe('buildDatapackageJson', () => {
     expect(names).toContain('survey-protocol');
     expect(names).toContain('survey-target');
     expect(names).toContain('occurrence');
+    expect(names).toContain('media');
+    expect(names).toContain('occurrence-media');
+    expect(names).toContain('usage-policy');
+    expect(names).toContain('media-usage-policy');
   });
 
   it('sets resource profile to tabular-data-resource', () => {
@@ -594,5 +615,198 @@ describe('occurrenceRowToCsvLine', () => {
     const line = occurrenceRowToCsvLine(incidentalRow);
     const fields = line.trimEnd().split(',');
     expect(fields[OCCURRENCE_COLUMNS.indexOf('surveyTargetID')]).toBe('');
+  });
+});
+
+describe('media tables', () => {
+  const occurrenceID =
+    'at://did:plc:abc/bio.lexicons.temp.v0-1.occurrence/occ1';
+  const mediaRow: MediaExportRow = {
+    at_uri: 'at://did:plc:abc/bio.lexicons.temp.v0-1.media/media1',
+    did: 'did:plc:abc',
+    record: {
+      $type: 'bio.lexicons.temp.v0-1.media',
+      image: {
+        $type: 'blob',
+        ref: { $link: 'bafkreiblobcid' },
+        mimeType: 'image/jpeg',
+        size: 1234,
+      } as unknown as MediaExportRow['record']['image'],
+      alt: 'A bee, on a poppy',
+      aspectRatio: { width: 4, height: 3 },
+      license: 'https://creativecommons.org/licenses/by/4.0/',
+    },
+  };
+  const origin = 'https://cuanto.example';
+
+  it('describes every column in each media schema, in order', () => {
+    expect(MEDIA_SCHEMA.fields.map((f) => f.name)).toEqual([...MEDIA_COLUMNS]);
+    expect(OCCURRENCE_MEDIA_SCHEMA.fields.map((f) => f.name)).toEqual([
+      ...OCCURRENCE_MEDIA_COLUMNS,
+    ]);
+    expect(USAGE_POLICY_SCHEMA.fields.map((f) => f.name)).toEqual([
+      ...USAGE_POLICY_COLUMNS,
+    ]);
+    expect(MEDIA_USAGE_POLICY_SCHEMA.fields.map((f) => f.name)).toEqual([
+      ...MEDIA_USAGE_POLICY_COLUMNS,
+    ]);
+  });
+
+  describe('mediaRowToCsvLine', () => {
+    const field = (
+      row: MediaExportRow,
+      column: (typeof MEDIA_COLUMNS)[number],
+    ) => {
+      const fields = csvFields(mediaRowToCsvLine(row, origin));
+      expect(fields).toHaveLength(MEDIA_COLUMNS.length);
+      return fields[MEDIA_COLUMNS.indexOf(column)];
+    };
+
+    it('uses the media record AT-URI as mediaID', () => {
+      expect(field(mediaRow, 'mediaID')).toBe(mediaRow.at_uri);
+    });
+
+    it('marks the media as a still image', () => {
+      expect(field(mediaRow, 'mediaType')).toBe('StillImage');
+    });
+
+    it('exports the alt text as description', () => {
+      expect(field(mediaRow, 'description')).toBe('A bee, on a poppy');
+    });
+
+    it('leaves description empty when the media has no alt text', () => {
+      const { alt: _alt, ...record } = mediaRow.record;
+      expect(field({ ...mediaRow, record }, 'description')).toBe('');
+    });
+
+    it('points accessURI at the absolute image proxy URL for the blob', () => {
+      const url = new URL(field(mediaRow, 'accessURI'));
+      expect(url.origin).toBe(origin);
+      expect(url.pathname).toBe('/api/blobs/image');
+      expect(url.searchParams.get('did')).toBe('did:plc:abc');
+      expect(url.searchParams.get('cid')).toBe('bafkreiblobcid');
+    });
+
+    it('exports the blob MIME type as format', () => {
+      expect(field(mediaRow, 'format')).toBe('image/jpeg');
+    });
+  });
+
+  describe('exportedMediaUris', () => {
+    const occurrenceRow: OccurrenceExportRow = {
+      occurrence_at_uri: occurrenceID,
+      survey_at_uri: 'at://did:plc:abc/bio.cuanto.survey/survey1',
+      survey_target_at_uri: null,
+      occurrence_did: 'did:plc:abc',
+      survey_did: 'did:plc:abc',
+      occurrence_record: {
+        $type: 'bio.lexicons.temp.v0-1.occurrence',
+        eventID: 'at://did:plc:abc/bio.cuanto.survey/survey1',
+      },
+      scientific_name: null,
+      taxon_rank: null,
+      taxon_id: null,
+      is_presence: true,
+      occurrence_remarks: null,
+    };
+    const withMedia = (media: unknown): OccurrenceExportRow => ({
+      ...occurrenceRow,
+      occurrence_record: {
+        ...occurrenceRow.occurrence_record!,
+        media: media as never,
+      },
+    });
+    const cid = 'bafyreicid';
+    const own = (rkey: string) =>
+      `at://did:plc:abc/bio.lexicons.temp.v0-1.media/${rkey}`;
+
+    it("lists the occurrence's photos in order", () => {
+      expect(
+        exportedMediaUris(
+          withMedia([
+            { uri: own('b'), cid },
+            { uri: own('a'), cid },
+          ]),
+        ),
+      ).toEqual([own('b'), own('a')]);
+    });
+
+    it('counts a photo listed twice once', () => {
+      expect(
+        exportedMediaUris(
+          withMedia([
+            { uri: own('a'), cid },
+            { uri: own('a'), cid },
+          ]),
+        ),
+      ).toEqual([own('a')]);
+    });
+
+    it("skips a photo outside the surveyor's own repo", () => {
+      const foreign = 'at://did:plc:other/bio.lexicons.temp.v0-1.media/a';
+      expect(
+        exportedMediaUris(
+          withMedia([
+            { uri: foreign, cid },
+            { uri: own('a'), cid },
+          ]),
+        ),
+      ).toEqual([own('a')]);
+    });
+
+    it('returns nothing for an absence row or an occurrence without photos', () => {
+      expect(exportedMediaUris(occurrenceRow)).toEqual([]);
+      expect(
+        exportedMediaUris({
+          ...occurrenceRow,
+          occurrence_at_uri: null,
+          occurrence_record: null,
+          is_presence: false,
+        }),
+      ).toEqual([]);
+    });
+  });
+
+  describe('buildOccurrenceMediaCsvLine', () => {
+    it('links the media to its occurrence', () => {
+      const fields = csvFields(
+        buildOccurrenceMediaCsvLine(mediaRow.at_uri, occurrenceID),
+      );
+      expect(fields).toHaveLength(OCCURRENCE_MEDIA_COLUMNS.length);
+      expect(fields[OCCURRENCE_MEDIA_COLUMNS.indexOf('mediaID')]).toBe(
+        mediaRow.at_uri,
+      );
+      expect(fields[OCCURRENCE_MEDIA_COLUMNS.indexOf('occurrenceID')]).toBe(
+        occurrenceID,
+      );
+    });
+  });
+
+  describe('buildUsagePolicyCsvLine', () => {
+    it('identifies the usage policy by its license URI', () => {
+      const license = 'https://creativecommons.org/licenses/by/4.0/';
+      const fields = csvFields(buildUsagePolicyCsvLine(license));
+      expect(fields).toHaveLength(USAGE_POLICY_COLUMNS.length);
+      expect(fields[USAGE_POLICY_COLUMNS.indexOf('usagePolicyID')]).toBe(
+        license,
+      );
+      expect(fields[USAGE_POLICY_COLUMNS.indexOf('license')]).toBe(license);
+    });
+  });
+
+  describe('buildMediaUsagePolicyCsvLine', () => {
+    it('links the media to the usage policy for its license', () => {
+      const license = 'https://creativecommons.org/licenses/by/4.0/';
+      const fields = csvFields(
+        buildMediaUsagePolicyCsvLine(license, mediaRow.at_uri),
+      );
+      expect(fields).toHaveLength(MEDIA_USAGE_POLICY_COLUMNS.length);
+      expect(fields[MEDIA_USAGE_POLICY_COLUMNS.indexOf('usagePolicyID')]).toBe(
+        license,
+      );
+      expect(fields[MEDIA_USAGE_POLICY_COLUMNS.indexOf('mediaID')]).toBe(
+        mediaRow.at_uri,
+      );
+    });
   });
 });

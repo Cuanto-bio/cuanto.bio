@@ -48,6 +48,28 @@ export async function deleteMediaByAtUri(atUri: string): Promise<void> {
   await sql`DELETE FROM media WHERE at_uri = ${atUri}`;
 }
 
+export interface MediaExportRow {
+  at_uri: string;
+  did: string;
+  record: AtMedia;
+}
+
+/**
+ * The indexed media records among `uris` whose image blob has a CID, for the
+ * DwC-DP export. Which URIs to ask for (the surveyor's own photos of exported
+ * occurrences) is the caller's rule; see exportedMediaUris.
+ */
+export async function getExportMediaByUris(
+  uris: string[],
+): Promise<MediaExportRow[]> {
+  if (uris.length === 0) return [];
+  return sql<MediaExportRow[]>`
+    SELECT at_uri, did, record FROM media
+    WHERE at_uri = ANY(${uris})
+      AND record->'image'->'ref'->>'$link' IS NOT NULL
+  `;
+}
+
 // A blob ref's CID, as stored from a JSON record.
 function blobCid(record: AtMedia): string | undefined {
   const image = record.image as unknown as { ref?: { $link?: string } };

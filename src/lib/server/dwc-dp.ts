@@ -2,9 +2,12 @@ import { Readable } from 'node:stream';
 import { createGzip } from 'node:zlib';
 import type { Pack } from 'tar-stream';
 import { pack } from 'tar-stream';
+import { didFromAtUri } from '$lib/atUri';
 import type { Main as LocationGeo } from '$lib/lexicons/community/lexicon/location/geo.defs.js';
+import { mediaImageUrl, mediaRefs } from '$lib/media.js';
 import type { Protocol } from '$lib/offline/db.js';
 import { userTextPlain } from '$lib/userText.js';
+import { getExportMediaByUris, type MediaExportRow } from './db/media.js';
 import {
   type OccurrenceExportRow,
   type SurveyExportRow,
@@ -18,12 +21,19 @@ import {
 import readme from './dwc-dp-README.md?raw';
 import {
   EVENT_SCHEMA,
+  MEDIA_SCHEMA,
+  MEDIA_USAGE_POLICY_SCHEMA,
+  OCCURRENCE_MEDIA_SCHEMA,
   OCCURRENCE_SCHEMA,
   PROTOCOL_SCHEMA,
   SURVEY_PROTOCOL_SCHEMA,
   SURVEY_SCHEMA,
   SURVEY_TARGET_SCHEMA,
+  USAGE_POLICY_SCHEMA,
 } from './dwc-dp-schemas.js';
+
+// How many media records to look up per query when building the export.
+const MEDIA_BATCH_SIZE = 500;
 
 const DWC_DP_PROFILE =
   'https://raw.githubusercontent.com/gbif/dwc-dp/0.1/dwc-dp/dwc-dp-profile.json';
@@ -31,7 +41,7 @@ const DWC_DP_PROFILE =
 // Builds a Frictionless tabular-data-resource descriptor for a CSV file.
 // The fixed fields (profile, format, mediatype, encoding) are required by the
 // Frictionless spec for all tabular CSV resources; only name, path, and schema
-// vary between our six files.
+// vary between our files.
 function resource(name: string, path: string, schema: object) {
   return {
     name,
@@ -67,6 +77,18 @@ export function buildDatapackageJson(
       ),
       resource('survey-target', 'survey-target.csv', SURVEY_TARGET_SCHEMA),
       resource('occurrence', 'occurrence.csv', OCCURRENCE_SCHEMA),
+      resource('media', 'media.csv', MEDIA_SCHEMA),
+      resource(
+        'occurrence-media',
+        'occurrence-media.csv',
+        OCCURRENCE_MEDIA_SCHEMA,
+      ),
+      resource('usage-policy', 'usage-policy.csv', USAGE_POLICY_SCHEMA),
+      resource(
+        'media-usage-policy',
+        'media-usage-policy.csv',
+        MEDIA_USAGE_POLICY_SCHEMA,
+      ),
     ],
   };
 }
@@ -152,6 +174,24 @@ export const OCCURRENCE_COLUMNS = [
   'recordedByID',
   'occurrenceRemarks',
 ] as const;
+
+// One row per photo, however many occurrences it documents. Occurrence Media
+// links each to its occurrences.
+export const MEDIA_COLUMNS = [
+  'mediaID',
+  'mediaType',
+  'description',
+  'accessURI',
+  'format',
+] as const;
+
+export const OCCURRENCE_MEDIA_COLUMNS = ['mediaID', 'occurrenceID'] as const;
+
+// DwC-DP keeps rights out of the Media table. There is one usage policy per
+// distinct license, identified by the license URI itself.
+export const USAGE_POLICY_COLUMNS = ['usagePolicyID', 'license'] as const;
+
+export const MEDIA_USAGE_POLICY_COLUMNS = ['usagePolicyID', 'mediaID'] as const;
 
 export function csvEscape(value: string | number | null | undefined): string {
   if (value == null) return '';
@@ -299,6 +339,62 @@ export function occurrenceRowToCsvLine(row: OccurrenceExportRow): string {
   return `${fields.map(csvEscape).join(',')}\n`;
 }
 
+// The photos an exported occurrence row documents, in the order it lists them.
+// This is the export's copy of the rule in attachMedia, and the two must agree:
+// the occurrence's media strong refs name the photos, each counts once, and only
+// a media record in the surveyor's own repo counts, so nobody else's photo is
+// published and licensed under their name.
+export function exportedMediaUris(row: OccurrenceExportRow): string[] {
+  if (!row.occurrence_at_uri) return [];
+  return mediaRefs(row.occurrence_record?.media)
+    .map((ref) => ref.uri)
+    .filter((uri) => didFromAtUri(uri) === row.survey_did);
+}
+
+// A media record's image blob, as stored from a JSON record.
+// getExportMediaByUris only returns records whose blob has a CID.
+function mediaBlob(record: MediaExportRow['record']) {
+  return record.image as unknown as {
+    ref: { $link: string };
+    mimeType?: string;
+  };
+}
+
+// accessURI is our image proxy rather than the PDS's getBlob, so it keeps
+// working for consumers without PDS access and only ever serves images. origin
+// is the export request's, which makes it absolute.
+export function mediaRowToCsvLine(row: MediaExportRow, origin: string): string {
+  const blob = mediaBlob(row.record);
+  const fields = [
+    row.at_uri,
+    'StillImage', // the lexicon only accepts JPEG, PNG and WebP images
+    // Audiovisual Core: "in HTML it would be appropriate to use
+    // dcterms:description values for alt attributes in img elements".
+    row.record.alt ?? '',
+    new URL(mediaImageUrl(row.did, blob.ref.$link), origin).href,
+    blob.mimeType ?? '',
+  ];
+  return `${fields.map(csvEscape).join(',')}\n`;
+}
+
+export function buildOccurrenceMediaCsvLine(
+  mediaAtUri: string,
+  occurrenceID: string,
+): string {
+  return `${[mediaAtUri, occurrenceID].map(csvEscape).join(',')}\n`;
+}
+
+export function buildUsagePolicyCsvLine(license: string): string {
+  return `${[license, license].map(csvEscape).join(',')}\n`;
+}
+
+export function buildMediaUsagePolicyCsvLine(
+  license: string,
+  mediaAtUri: string,
+): string {
+  return `${[license, mediaAtUri].map(csvEscape).join(',')}\n`;
+}
+
 // tar-stream's pack.entry() uses a Node.js callback API; this wraps it in a
 // Promise so the async archive builder below can await each file in sequence.
 // tar requires the byte size in the header, so we buffer each CSV string to
@@ -330,10 +426,14 @@ function addEntry(tarPack: Pack, name: string, content: string): Promise<void> {
 // response. We cannot `await` it here because buildDwcDpArchive is synchronous:
 // it must return the ReadableStream immediately so SvelteKit can start sending
 // HTTP headers before any DB work begins.
+//
+// origin is the export request's origin (e.g. https://cuanto.bio), used to make
+// media accessURIs absolute.
 export function buildDwcDpArchive(
   protocol: Protocol,
   handle: string,
   rkey: string,
+  origin: string,
 ): ReadableStream<Uint8Array> {
   const tarPack = pack();
   const gzip = createGzip();
@@ -390,21 +490,73 @@ export function buildDwcDpArchive(
       }
       await addEntry(tarPack, 'survey-target.csv', surveyTargetCsv);
 
+      // Photo links are collected from the very rows written to occurrence.csv,
+      // so occurrence-media can't name an occurrence the archive lacks, even if
+      // the index changes while the export is running.
       let occurrenceCsv = `${OCCURRENCE_COLUMNS.join(',')}\n`;
+      const mediaLinks: { mediaUri: string; occurrenceID: string }[] = [];
+      const addOccurrence = (row: OccurrenceExportRow) => {
+        occurrenceCsv += occurrenceRowToCsvLine(row);
+        for (const mediaUri of exportedMediaUris(row)) {
+          mediaLinks.push({ mediaUri, occurrenceID: row.occurrence_at_uri! });
+        }
+      };
       for await (const rows of streamTargetedOccurrencesByProtocolUri(
         protocol.atUri,
       )) {
-        for (const row of rows) occurrenceCsv += occurrenceRowToCsvLine(row);
+        for (const row of rows) addOccurrence(row);
       }
       for await (const rows of streamAbsencesByProtocolUri(protocol.atUri)) {
-        for (const row of rows) occurrenceCsv += occurrenceRowToCsvLine(row);
+        for (const row of rows) addOccurrence(row);
       }
       for await (const rows of streamIncidentalOccurrencesByProtocolUri(
         protocol.atUri,
       )) {
-        for (const row of rows) occurrenceCsv += occurrenceRowToCsvLine(row);
+        for (const row of rows) addOccurrence(row);
       }
       await addEntry(tarPack, 'occurrence.csv', occurrenceCsv);
+
+      // A photo can document more than one occurrence, so it gets one media row
+      // (and one usage policy link), and an occurrence-media row per occurrence.
+      // A link whose media record isn't indexed (or has no blob) is dropped, so
+      // occurrence-media never names a missing photo either.
+      const uniqueMediaUris = [...new Set(mediaLinks.map((l) => l.mediaUri))];
+      const mediaByUri = new Map<string, MediaExportRow>();
+      for (let i = 0; i < uniqueMediaUris.length; i += MEDIA_BATCH_SIZE) {
+        const batch = uniqueMediaUris.slice(i, i + MEDIA_BATCH_SIZE);
+        for (const row of await getExportMediaByUris(batch)) {
+          mediaByUri.set(row.at_uri, row);
+        }
+      }
+      let mediaCsv = `${MEDIA_COLUMNS.join(',')}\n`;
+      let occurrenceMediaCsv = `${OCCURRENCE_MEDIA_COLUMNS.join(',')}\n`;
+      let mediaUsagePolicyCsv = `${MEDIA_USAGE_POLICY_COLUMNS.join(',')}\n`;
+      const licenses = new Set<string>();
+      for (const uri of uniqueMediaUris) {
+        const row = mediaByUri.get(uri);
+        if (!row) continue;
+        mediaCsv += mediaRowToCsvLine(row, origin);
+        const license = row.record.license?.trim();
+        if (license) {
+          licenses.add(license);
+          mediaUsagePolicyCsv += buildMediaUsagePolicyCsvLine(license, uri);
+        }
+      }
+      for (const { mediaUri, occurrenceID } of mediaLinks) {
+        if (!mediaByUri.has(mediaUri)) continue;
+        occurrenceMediaCsv += buildOccurrenceMediaCsvLine(
+          mediaUri,
+          occurrenceID,
+        );
+      }
+      let usagePolicyCsv = `${USAGE_POLICY_COLUMNS.join(',')}\n`;
+      for (const license of licenses) {
+        usagePolicyCsv += buildUsagePolicyCsvLine(license);
+      }
+      await addEntry(tarPack, 'media.csv', mediaCsv);
+      await addEntry(tarPack, 'occurrence-media.csv', occurrenceMediaCsv);
+      await addEntry(tarPack, 'usage-policy.csv', usagePolicyCsv);
+      await addEntry(tarPack, 'media-usage-policy.csv', mediaUsagePolicyCsv);
 
       // Signals to tar-stream that all entries have been written; it emits the
       // end-of-archive marker and closes, which in turn closes the gzip stream

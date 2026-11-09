@@ -18,26 +18,12 @@ type Field = {
 const DWC = 'http://rs.tdwg.org/dwc/terms/';
 const ECO = 'http://rs.tdwg.org/eco/terms/';
 
-function dwc(
-  name: string,
-  title: string,
-  description: string,
-  type: string,
-  constraints?: Record<string, unknown>,
-): Field {
-  return {
-    name,
-    title,
-    description,
-    type,
-    format: 'default',
-    namespace: 'dwc',
-    'dcterms:isVersionOf': `${DWC}${name}`,
-    ...(constraints ? { constraints } : {}),
-  };
-}
-
-function eco(
+// A field from any vocabulary; iri is the term's dcterms:isVersionOf. dwc, eco,
+// and cuanto below are shorthands for it. Call it directly for a field from
+// another vocabulary, such as Audiovisual Core (ac) or Dublin Core (dcterms,
+// dc), or a dwc term still pending ratification.
+function term(
+  namespace: string,
   name: string,
   title: string,
   description: string,
@@ -51,10 +37,39 @@ function eco(
     description,
     type,
     format: 'default',
-    namespace: 'eco',
+    namespace,
     'dcterms:isVersionOf': iri,
     ...(constraints ? { constraints } : {}),
   };
+}
+
+function dwc(
+  name: string,
+  title: string,
+  description: string,
+  type: string,
+  constraints?: Record<string, unknown>,
+): Field {
+  return term(
+    'dwc',
+    name,
+    title,
+    description,
+    type,
+    `${DWC}${name}`,
+    constraints,
+  );
+}
+
+function eco(
+  name: string,
+  title: string,
+  description: string,
+  type: string,
+  iri: string,
+  constraints?: Record<string, unknown>,
+): Field {
+  return term('eco', name, title, description, type, iri, constraints);
 }
 
 function cuanto(
@@ -64,16 +79,43 @@ function cuanto(
   type: string,
   constraints?: Record<string, unknown>,
 ): Field {
-  return {
+  return term(
+    'cuanto',
     name,
     title,
     description,
     type,
-    format: 'default',
-    namespace: 'cuanto',
-    'dcterms:isVersionOf': `https://cuanto.bio/terms/${name}`,
-    ...(constraints ? { constraints } : {}),
-  };
+    `https://cuanto.bio/terms/${name}`,
+    constraints,
+  );
+}
+
+// dwc:mediaID and dwc:usagePolicyID are not ratified yet, so upstream gives
+// them placeholder IRIs.
+const TERM_PENDING_DWC = 'http://example.com/term-pending/dwc/';
+
+function mediaIDField(constraints: Record<string, unknown>): Field {
+  return term(
+    'dwc',
+    'mediaID',
+    'Media ID',
+    'An identifier for an ac:Media resource.',
+    'string',
+    `${TERM_PENDING_DWC}mediaID`,
+    constraints,
+  );
+}
+
+function usagePolicyIDField(constraints: Record<string, unknown>): Field {
+  return term(
+    'dwc',
+    'usagePolicyID',
+    'Usage Policy ID',
+    'An identifier for a dwc:UsagePolicy.',
+    'string',
+    `${TERM_PENDING_DWC}usagePolicyID`,
+    constraints,
+  );
 }
 
 // Shared location fields reused in both event and occurrence schemas.
@@ -500,6 +542,127 @@ export const SURVEY_PROTOCOL_SCHEMA = {
       fields: 'surveyID',
       predicate: 'for',
       reference: { resource: 'survey', fields: 'surveyID' },
+    },
+  ],
+};
+
+export const MEDIA_SCHEMA = {
+  name: 'media',
+  identifier: 'http://rs.tdwg.org/dwc/dwc-dp/media',
+  url: 'https://rs.gbif.org/sandbox/experimental/data-packages/dwc-dp/0.1/table-schemas/media.json',
+  title: 'Media',
+  description:
+    'A dcmi:MediaType or other media type with other entities as subject matter.',
+  fields: [
+    mediaIDField({ required: true, unique: true }),
+    term(
+      'dcterms',
+      'mediaType',
+      'Media Type',
+      'A category that best matches the nature of an ac:Media resource.',
+      'string',
+      'http://purl.org/dc/terms/type',
+    ),
+    term(
+      'dcterms',
+      'description',
+      'Description',
+      'An account of the resource.',
+      'string',
+      'http://purl.org/dc/terms/description',
+    ),
+    term(
+      'ac',
+      'accessURI',
+      'Access URI',
+      'A URI that uniquely identifies a service that provides a representation of the underlying resource.',
+      'string',
+      'http://rs.tdwg.org/ac/terms/accessURI',
+    ),
+    term(
+      'dc',
+      'format',
+      'Format',
+      'The file format, physical medium, or dimensions of the resource, denoted by a controlled value string.',
+      'string',
+      'http://purl.org/dc/elements/1.1/format',
+    ),
+  ],
+  primaryKey: 'mediaID',
+};
+
+export const OCCURRENCE_MEDIA_SCHEMA = {
+  name: 'occurrence-media',
+  identifier: 'http://rs.tdwg.org/dwc/dwc-dp/occurrence-media',
+  url: 'https://rs.gbif.org/sandbox/experimental/data-packages/dwc-dp/0.1/table-schemas/occurrence-media.json',
+  title: 'Occurrence Media',
+  description: 'A dwc:Occurrence as content in an ac:Media entity.',
+  fields: [
+    mediaIDField({ required: true, unique: false }),
+    dwc(
+      'occurrenceID',
+      'Occurrence ID',
+      'An identifier for a dwc:Occurrence.',
+      'string',
+      { required: true, unique: false },
+    ),
+  ],
+  foreignKeys: [
+    {
+      fields: 'mediaID',
+      predicate: 'this media instance',
+      reference: { resource: 'media', fields: 'mediaID' },
+    },
+    {
+      fields: 'occurrenceID',
+      predicate: 'about',
+      reference: { resource: 'occurrence', fields: 'occurrenceID' },
+    },
+  ],
+};
+
+export const USAGE_POLICY_SCHEMA = {
+  name: 'usage-policy',
+  identifier: 'http://rs.tdwg.org/dwc/dwc-dp/usage-policy',
+  url: 'https://rs.gbif.org/sandbox/experimental/data-packages/dwc-dp/0.1/table-schemas/usage-policy.json',
+  title: 'Usage Policy',
+  description:
+    'Information about rights, usage, and attribution statements applicable to an entity.',
+  fields: [
+    usagePolicyIDField({ required: true, unique: true }),
+    term(
+      'dcterms',
+      'license',
+      'License',
+      'A legal document giving official permission to do something with a resource.',
+      'string',
+      'http://purl.org/dc/terms/license',
+    ),
+  ],
+  primaryKey: 'usagePolicyID',
+};
+
+export const MEDIA_USAGE_POLICY_SCHEMA = {
+  name: 'media-usage-policy',
+  identifier: 'http://rs.tdwg.org/dwc/dwc-dp/media-usage-policy',
+  url: 'https://rs.gbif.org/sandbox/experimental/data-packages/dwc-dp/0.1/table-schemas/media-usage-policy.json',
+  title: 'Media Usage Policy',
+  description:
+    'Rights, usage, and attribution statements applicable to an ac:Media entity.',
+  fields: [
+    usagePolicyIDField({ required: true, unique: false }),
+    mediaIDField({ required: true, unique: false }),
+  ],
+  foreignKeys: [
+    {
+      fields: 'usagePolicyID',
+      predicate: 'has',
+      reference: { resource: 'usage-policy', fields: 'usagePolicyID' },
+    },
+    {
+      fields: 'mediaID',
+      predicate: 'for',
+      reference: { resource: 'media', fields: 'mediaID' },
     },
   ],
 };

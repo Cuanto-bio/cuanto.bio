@@ -3,7 +3,7 @@ import { getProtocolDetailByHandleAndRkey } from '$lib/server/db/survey-protocol
 import { buildDwcDpArchive } from '$lib/server/dwc-dp.js';
 import type { RequestHandler } from './$types';
 
-export const GET: RequestHandler = async ({ params, locals }) => {
+export const GET: RequestHandler = async ({ params, locals, url }) => {
   if (!locals.did) return new Response(null, { status: 401 });
 
   const protocol = await getProtocolDetailByHandleAndRkey(
@@ -13,7 +13,12 @@ export const GET: RequestHandler = async ({ params, locals }) => {
   if (!protocol) error(404, 'Protocol not found');
 
   const filename = `${params.handle}-${params.rkey}-dwcdp.tar.gz`;
-  const stream = buildDwcDpArchive(protocol, params.handle, params.rkey);
+  const stream = buildDwcDpArchive(
+    protocol,
+    params.handle,
+    params.rkey,
+    url.origin,
+  );
 
   return new Response(stream, {
     headers: {
