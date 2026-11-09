@@ -31,6 +31,7 @@ import * as Dialog from '$lib/components/ui/dialog';
 import * as Field from '$lib/components/ui/field';
 import { Input } from '$lib/components/ui/input';
 import { Label } from '$lib/components/ui/label';
+import * as NativeSelect from '$lib/components/ui/native-select';
 import * as Popover from '$lib/components/ui/popover';
 import * as RadioGroup from '$lib/components/ui/radio-group';
 import * as Select from '$lib/components/ui/select';
@@ -82,7 +83,14 @@ import {
   uploadOccurrencePhotos,
   uploadPendingSurvey,
 } from '$lib/offline/upload';
-import { type PhotoMetadata, readPhotoMetadata } from '$lib/photoMetadata';
+import {
+  inFuture,
+  offsetInZone,
+  type PhotoMetadata,
+  type PhotoReading,
+  photoMetadataFrom,
+  readPhotoMetadata,
+} from '$lib/photoMetadata';
 import { LOCATION_COMBOBOX_THRESHOLD } from '$lib/places';
 import {
   REMARK_MAX_BYTES,
@@ -635,12 +643,46 @@ let occurrenceRemarkError = $state<string | null>(null);
 type PendingDocument = {
   photo: DocumentPhoto;
   addTo: string | null;
-  metadata?: PhotoMetadata;
+  metadata?: PhotoReading;
 };
 let pendingDocument = $state<PendingDocument | null>(null);
 let documentCount = $state('1');
 let documentAlt = $state('');
-let usePhotoMetadata = $state(true);
+// Which parts of the photo's EXIF to use, each its own choice (#112).
+let photoUseDate = $state(true);
+let photoUseTime = $state(true);
+let photoUseLocation = $state(true);
+// This device's time zone, unless the camera recorded an offset: nearly every
+// photo is taken where its surveyor is.
+const deviceTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+let photoTimeZone = $state(deviceTimeZone);
+// Labelled with each zone's offset on the photo's date, which DST can change.
+const photoTimeZoneOptions = $derived.by(() => {
+  const date = pendingDocument?.metadata?.date;
+  const time = pendingDocument?.metadata?.time;
+  if (!date || !time) return [];
+  const zones = Intl.supportedValuesOf('timeZone');
+  if (!zones.includes(deviceTimeZone)) zones.unshift(deviceTimeZone);
+  return zones.map((zone) => ({
+    value: zone,
+    label: `${zone.replaceAll('_', ' ')} (UTC${offsetInZone(date, time, zone)})`,
+  }));
+});
+const chosenPhotoMetadata = $derived(
+  pendingDocument?.metadata
+    ? photoMetadataFrom(pendingDocument.metadata, {
+        date: photoUseDate,
+        time: photoUseTime,
+        location: photoUseLocation,
+        timeZone: photoTimeZone,
+      })
+    : undefined,
+);
+// The server refuses a date still to come, and a queued survey it refuses
+// never uploads.
+const photoInFuture = $derived(
+  !!chosenPhotoMetadata?.eventDate && inFuture(chosenPhotoMetadata.eventDate),
+);
 let photoError = $state<string | null>(null);
 let photoInput = $state<HTMLInputElement | null>(null);
 let photoAddTo: string | null = null;
@@ -1611,17 +1653,18 @@ async function onPhotoPicked() {
   };
   documentCount = '1';
   documentAlt = '';
-  usePhotoMetadata = true;
+  photoUseDate = true;
+  photoUseTime = true;
+  photoUseLocation = true;
+  photoTimeZone = metadata?.offset ?? deviceTimeZone;
 }
 
 function confirmPendingDocument() {
-  if (!pendingDocument || !selectedTarget) return;
+  if (!pendingDocument || !selectedTarget || photoInFuture) return;
   const uri = selectedTarget.atUri;
   const alt = documentAlt.trim();
   const { addTo } = pendingDocument;
-  const photoMetadata = usePhotoMetadata
-    ? $state.snapshot(pendingDocument.metadata)
-    : undefined;
+  const photoMetadata = $state.snapshot(chosenPhotoMetadata);
   // The input's maxlength counts characters; the lexicon's limit is in UTF-8
   // bytes, and a queued survey the API rejects for it would never upload.
   if (remarkByteLength(alt) > ALT_MAX_BYTES) {
@@ -2411,26 +2454,71 @@ function displayCount(qty: undefined | string | number) {
       {/if}
     </div>
     {#if pending.metadata}
-      {@const { eventDate, decimalLatitude, decimalLongitude } = pending.metadata}
+      {@const { date, time, offset, decimalLatitude, decimalLongitude } = pending.metadata}
       {@const uncertainty = pending.metadata.coordinateUncertaintyInMeters}
-      <div class="flex flex-col gap-1 text-sm">
-        <label class="flex items-center gap-2">
-          <Checkbox bind:checked={usePhotoMetadata} />
-          <!-- Names only what the photo has, so it promises nothing it can't set. -->
-          Use this photo's {[eventDate && 'date', decimalLatitude && 'location']
-            .filter(Boolean)
-            .join(' and ')}
-        </label>
-        <!-- As recorded: converting it to this device's time zone would show a
-             time the photo wasn't taken at. -->
-        {#if eventDate}
-          <p class="text-muted-foreground mb-0">{eventDate.replace('T', ' ')}</p>
+      <!-- Offers only what the photo has, so it promises nothing it can't set.
+           Rows of date and location, then time and its time zone: the location
+           under the map it describes, the time zone beside the time. Each is
+           pinned to its column so a missing one leaves the rest in place. -->
+      <div class="grid grid-cols-2 gap-2 text-sm">
+        {#if date}
+          <div class="col-start-1 min-w-0">
+            <label class="flex items-center gap-2">
+              <Checkbox bind:checked={photoUseDate} />
+              Use this photo's date
+            </label>
+            <p class="text-muted-foreground mb-0 ps-6">{date}</p>
+          </div>
         {/if}
         {#if decimalLatitude && decimalLongitude}
           {@const accuracy = uncertainty !== undefined ? ` (±${uncertainty} m)` : ''}
-          <p class="text-muted-foreground">
-            {Number(decimalLatitude).toFixed(5)}, {Number(decimalLongitude).toFixed(5)}{accuracy}
-          </p>
+          <div class="col-start-2 min-w-0">
+            <label class="flex items-center gap-2">
+              <Checkbox bind:checked={photoUseLocation} />
+              Use this photo's location
+            </label>
+            <p class="text-muted-foreground mb-0 ps-6">
+              {Number(decimalLatitude).toFixed(5)}, {Number(decimalLongitude).toFixed(5)}{accuracy}
+            </p>
+          </div>
+        {/if}
+        {#if date && time}
+          <div class="col-start-1 min-w-0">
+            <label class="flex items-center gap-2">
+              <Checkbox bind:checked={photoUseTime} disabled={!photoUseDate} />
+              Use this photo's time
+            </label>
+            <!-- As recorded: converting it to this device's time zone would
+                 show a time the photo wasn't taken at. -->
+            <p class="text-muted-foreground mb-0 ps-6">{time}</p>
+          </div>
+          {#if photoUseDate && photoUseTime}
+            <div class="col-start-2 flex min-w-0 flex-col gap-1 ps-6">
+              <Label for="photo-time-zone">Time zone</Label>
+              <NativeSelect.Root
+                id="photo-time-zone"
+                class="w-full"
+                bind:value={photoTimeZone}
+                aria-invalid={photoInFuture}
+              >
+                {#if offset}
+                  <NativeSelect.Option value={offset}>
+                    From photo (UTC{offset})
+                  </NativeSelect.Option>
+                {/if}
+                {#each photoTimeZoneOptions as option (option.value)}
+                  <NativeSelect.Option value={option.value}>
+                    {option.label}
+                  </NativeSelect.Option>
+                {/each}
+              </NativeSelect.Root>
+              {#if photoInFuture}
+                <p class="text-destructive mb-0">
+                  In that time zone, this photo was taken in the future.
+                </p>
+              {/if}
+            </div>
+          {/if}
         {/if}
       </div>
     {/if}
@@ -2464,7 +2552,9 @@ function displayCount(qty: undefined | string | number) {
       <Button variant="outline" class="flex-1" onclick={discardPendingDocument}>
         Discard
       </Button>
-      <Button class="flex-1" onclick={confirmPendingDocument}>Add photo</Button>
+      <Button class="flex-1" disabled={photoInFuture} onclick={confirmPendingDocument}>
+        Add photo
+      </Button>
     </div>
   </div>
 {/snippet}
@@ -2712,7 +2802,9 @@ function displayCount(qty: undefined | string | number) {
 
 {#if isWide}
   <Dialog.Root bind:open={() => sheetOpen, setSheetOpen}>
-    <Dialog.Content>
+    <!-- Wide enough for a photo's time zone to show beside its date, and
+         scrolling within the window rather than running off it. -->
+    <Dialog.Content class="max-h-[calc(100dvh-4rem)] overflow-y-auto sm:max-w-2xl">
       <Dialog.Header>
         <Dialog.Title>
           {#if selectedTarget}

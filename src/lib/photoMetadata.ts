@@ -10,6 +10,27 @@ export interface PhotoMetadata {
   coordinateUncertaintyInMeters?: number;
 }
 
+// What the photo's EXIF says, kept in parts so the surveyor can choose which
+// to use. `time` is the camera's wall clock, and `offset` its time zone offset
+// when the camera recorded one.
+export interface PhotoReading {
+  date?: string;
+  time?: string;
+  offset?: string;
+  decimalLatitude?: string;
+  decimalLongitude?: string;
+  coordinateUncertaintyInMeters?: number;
+}
+
+// Which parts of a PhotoReading to use. `timeZone` is an IANA time zone, or an
+// offset like the one the camera recorded.
+export interface PhotoChoices {
+  date: boolean;
+  time: boolean;
+  location: boolean;
+  timeZone: string;
+}
+
 // As in src/lib/occurrenceMetadata.ts.
 const COORD_PRECISION = 7;
 
@@ -31,19 +52,24 @@ interface ExifTags {
 
 // EXIF keeps a wall-clock time, and its offset in a separate tag that many
 // cameras leave out. Without one there is no way to tell what instant it was,
-// so the date alone is all we claim rather than inventing a time zone.
-function eventDateFrom(tags: ExifTags): string | undefined {
-  if (typeof tags.DateTimeOriginal !== 'string') return undefined;
+// so the surveyor chooses the time zone (#112).
+function dateTimeFrom(tags: ExifTags): PhotoReading {
+  if (typeof tags.DateTimeOriginal !== 'string') return {};
   const m = EXIF_DATETIME.exec(tags.DateTimeOriginal.trim());
   // Some cameras write zeros for a date they don't know.
-  if (!m || m[1] === '0000') return undefined;
+  if (!m || m[1] === '0000') return {};
   const [, y, mo, d, h, mi, s] = m;
   const date = `${y}-${mo}-${d}`;
+  if (!usableDate(date)) return {};
   const offset =
     typeof tags.OffsetTimeOriginal === 'string'
       ? tags.OffsetTimeOriginal.trim()
       : '';
-  return EXIF_OFFSET.test(offset) ? `${date}T${h}:${mi}:${s}${offset}` : date;
+  return {
+    date,
+    time: `${h}:${mi}:${s}`,
+    ...(EXIF_OFFSET.test(offset) ? { offset } : {}),
+  };
 }
 
 // Degrees, minutes and seconds, signed by the hemisphere reference.
@@ -55,7 +81,7 @@ function degrees(dms: unknown, ref: unknown, negativeRef: string) {
   return ref === negativeRef ? -value : value;
 }
 
-function positionFrom(tags: ExifTags): PhotoMetadata {
+function positionFrom(tags: ExifTags): PhotoReading {
   const lat = degrees(tags.GPSLatitude, tags.GPSLatitudeRef, 'S');
   const lng = degrees(tags.GPSLongitude, tags.GPSLongitudeRef, 'W');
   if (lat === undefined || lng === undefined) return {};
@@ -78,19 +104,101 @@ function positionFrom(tags: ExifTags): PhotoMetadata {
 
 // A camera's clock can be wrong, and the server refuses a date that isn't one
 // or hasn't happened yet: a queued survey carrying it would never upload.
-function usableDate(eventDate: string): boolean {
-  if (validatePhotoMetadata({ eventDate }, 'eventDate') !== null) return false;
-  // Without an offset it is a day on this device's clock, from its midnight.
-  const instant = Date.parse(
-    DATE.test(eventDate) ? `${eventDate}T00:00:00` : eventDate,
+function usableDate(date: string): boolean {
+  if (validatePhotoMetadata({ eventDate: date }, 'eventDate') !== null) {
+    return false;
+  }
+  // A day on this device's clock, from its midnight.
+  return Date.parse(`${date}T00:00:00`) <= Date.now();
+}
+
+/** Whether an eventDate is still to come, which the server refuses. */
+export function inFuture(eventDate: string): boolean {
+  return (
+    Date.parse(DATE.test(eventDate) ? `${eventDate}T00:00:00` : eventDate) >
+    Date.now()
   );
-  return instant <= Date.now();
+}
+
+const pad = (n: number) => String(n).padStart(2, '0');
+
+// Minutes a time zone is ahead of UTC at an instant.
+function zoneOffsetMinutes(instant: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+  }).formatToParts(instant);
+  const part = (type: string) =>
+    Number(parts.find((p) => p.type === type)?.value);
+  const wall = Date.UTC(
+    part('year'),
+    part('month') - 1,
+    part('day'),
+    part('hour'),
+    part('minute'),
+    part('second'),
+  );
+  return Math.round((wall - instant) / 60000);
+}
+
+/** The offset, like -07:00, of a time zone at a wall-clock time there. */
+export function offsetInZone(
+  date: string,
+  time: string,
+  timeZone: string,
+): string {
+  const wall = Date.parse(`${date}T${time}Z`);
+  // The offset depends on the instant, which depends on the offset: a second
+  // pass settles it, so a date either side of a DST change gets its own.
+  const first = zoneOffsetMinutes(wall, timeZone);
+  const minutes = zoneOffsetMinutes(wall - first * 60000, timeZone);
+  const abs = Math.abs(minutes);
+  return `${minutes < 0 ? '-' : '+'}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
+}
+
+/** The parts of a PhotoReading chosen, as an occurrence's metadata. */
+export function photoMetadataFrom(
+  reading: PhotoReading,
+  choices: PhotoChoices,
+): PhotoMetadata | undefined {
+  const { date, time } = reading;
+  let eventDate: string | undefined;
+  if (choices.date && date) {
+    eventDate = date;
+    if (choices.time && time) {
+      const offset = EXIF_OFFSET.test(choices.timeZone)
+        ? choices.timeZone
+        : offsetInZone(date, time, choices.timeZone);
+      eventDate = `${date}T${time}${offset}`;
+    }
+  }
+  const { decimalLatitude, decimalLongitude, coordinateUncertaintyInMeters } =
+    reading;
+  const metadata: PhotoMetadata = {
+    ...(eventDate ? { eventDate } : {}),
+    ...(choices.location && decimalLatitude && decimalLongitude
+      ? {
+          decimalLatitude,
+          decimalLongitude,
+          ...(coordinateUncertaintyInMeters !== undefined
+            ? { coordinateUncertaintyInMeters }
+            : {}),
+        }
+      : {}),
+  };
+  return Object.keys(metadata).length > 0 ? metadata : undefined;
 }
 
 /** A photo's date and position from its EXIF, or null when it has neither. */
 export async function readPhotoMetadata(
   bytes: ArrayBuffer,
-): Promise<PhotoMetadata | null> {
+): Promise<PhotoReading | null> {
   let tags: ExifTags | undefined;
   try {
     // Loaded when a photo is picked: nothing else needs it, and the server,
@@ -115,12 +223,8 @@ export async function readPhotoMetadata(
     return null;
   }
   if (!tags) return null;
-  const eventDate = eventDateFrom(tags);
-  const metadata = {
-    ...(eventDate && usableDate(eventDate) ? { eventDate } : {}),
-    ...positionFrom(tags),
-  };
-  return Object.keys(metadata).length > 0 ? metadata : null;
+  const reading = { ...dateTimeFrom(tags), ...positionFrom(tags) };
+  return Object.keys(reading).length > 0 ? reading : null;
 }
 
 // Date.parse rolls a day the month lacks over into the next month.
@@ -135,7 +239,7 @@ function coordinate(value: unknown, max: number): boolean {
   return Number.isFinite(n) && Math.abs(n) <= max;
 }
 
-/** Checks photo metadata from a request, as readPhotoMetadata would give it. */
+/** Checks photo metadata from a request, as photoMetadataFrom would give it. */
 export function validatePhotoMetadata(
   input: unknown,
   path: string,

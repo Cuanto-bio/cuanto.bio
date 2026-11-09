@@ -580,7 +580,12 @@ test.describe('documenting individuals with photos', () => {
 });
 
 test.describe('photo date and location (#112)', () => {
-  const USE_PHOTO = "Use this photo's date and location";
+  // The surveyor's device, which is where nearly every photo is taken.
+  test.use({ timezoneId: 'America/Los_Angeles' });
+
+  const USE_DATE = "Use this photo's date";
+  const USE_TIME = "Use this photo's time";
+  const USE_LOCATION = "Use this photo's location";
 
   async function pickPhoto(page: Page, buffer: Buffer) {
     await page.getByTestId('photo-input').setInputFiles({
@@ -598,29 +603,48 @@ test.describe('photo date and location (#112)', () => {
     return rows[0]?.record;
   }
 
-  test("uses a photo's date and location for the occurrence it documents", async ({
-    page,
-    sql,
-    protocolRkey,
-  }) => {
+  async function draftPhotoMetadata(page: Page) {
+    const [draft] = await readPendingSurveys(page);
+    return draft?.occurrences.find((o) => o.localId)?.photoMetadata;
+  }
+
+  async function openTargetWithPhoto(
+    page: Page,
+    protocolRkey: string,
+    buffer: Buffer,
+  ) {
     await cacheAndOpenNewSurvey(page, HANDLE, protocolRkey);
     await page.fill('[placeholder="e.g. Mission Dolores Park"]', 'Test Site');
     await openFirstTarget(page);
     await page.getByLabel('Organism quantity').fill('4');
-    await pickPhoto(page, EXIF_JPEG);
+    await pickPhoto(page, buffer);
+  }
 
-    await expect(page.getByLabel(USE_PHOTO)).toBeChecked();
-    await expect(page.getByText('2026-06-14 09:41:07-07:00')).toBeVisible();
-    await expect(page.getByText('37.87150, -122.27300 (±5 m)')).toBeVisible();
+  async function addIt(page: Page) {
     await page.getByRole('button', { name: 'Add photo' }).first().click();
     await page.getByRole('button', { name: 'Done' }).click();
+  }
+
+  test("uses a photo's date, time and location for the occurrence it documents", async ({
+    page,
+    sql,
+    protocolRkey,
+  }) => {
+    await openTargetWithPhoto(page, protocolRkey, EXIF_JPEG);
+
+    await expect(page.getByLabel(USE_DATE)).toBeChecked();
+    await expect(page.getByLabel(USE_TIME)).toBeChecked();
+    await expect(page.getByLabel(USE_LOCATION)).toBeChecked();
+    await expect(page.getByText('2026-06-14', { exact: true })).toBeVisible();
+    await expect(page.getByText('09:41:07', { exact: true })).toBeVisible();
+    // The offset the camera recorded, rather than this device's.
+    await expect(page.getByLabel('Time zone')).toHaveValue('-07:00');
+    await expect(page.getByText('37.87150, -122.27300 (±5 m)')).toBeVisible();
+    await addIt(page);
 
     // Kept with the draft, so resuming it later still sends them.
     await expect
-      .poll(async () => {
-        const [draft] = await readPendingSurveys(page);
-        return draft?.occurrences.find((o) => o.localId)?.photoMetadata;
-      })
+      .poll(() => draftPhotoMetadata(page))
       .toEqual({
         eventDate: '2026-06-14T09:41:07-07:00',
         decimalLatitude: '37.8715000',
@@ -638,25 +662,117 @@ test.describe('photo date and location (#112)', () => {
     });
   });
 
-  test("unchecking it keeps the survey's date and location", async ({
+  test("puts a photo without an offset in this device's time zone", async ({
     page,
     sql,
     protocolRkey,
   }) => {
-    await cacheAndOpenNewSurvey(page, HANDLE, protocolRkey);
-    await page.fill('[placeholder="e.g. Mission Dolores Park"]', 'Test Site');
-    await openFirstTarget(page);
-    await page.getByLabel('Organism quantity').fill('4');
-    await pickPhoto(page, EXIF_JPEG);
-    await page.getByLabel(USE_PHOTO).click();
-    await page.getByRole('button', { name: 'Add photo' }).first().click();
-    await page.getByRole('button', { name: 'Done' }).click();
+    await openTargetWithPhoto(page, protocolRkey, DATE_ONLY_JPEG);
+    await expect(page.getByLabel(USE_TIME)).toBeChecked();
+    await expect(page.getByLabel('Time zone')).toHaveValue(
+      'America/Los_Angeles',
+    );
+    await addIt(page);
+    await confirmFinishSurvey(page);
+    await expect(page).toHaveURL(SURVEY_URL);
+    expect((await documentedRecord(sql)).eventDate).toBe(
+      '2026-06-14T09:41:07-07:00',
+    );
+  });
+
+  test('uses the time zone chosen', async ({ page, protocolRkey }) => {
+    await openTargetWithPhoto(page, protocolRkey, DATE_ONLY_JPEG);
+    await page.getByLabel('Time zone').selectOption('Asia/Tokyo');
+    await addIt(page);
+    await expect
+      .poll(async () => (await draftPhotoMetadata(page))?.eventDate)
+      .toBe('2026-06-14T09:41:07+09:00');
+  });
+
+  test('unchecking the time keeps the date and location', async ({
+    page,
+    protocolRkey,
+  }) => {
+    await openTargetWithPhoto(page, protocolRkey, EXIF_JPEG);
+    await page.getByLabel(USE_TIME).click();
+    await expect(page.getByLabel('Time zone')).toHaveCount(0);
+    await addIt(page);
+    await expect
+      .poll(() => draftPhotoMetadata(page))
+      .toEqual({
+        eventDate: '2026-06-14',
+        decimalLatitude: '37.8715000',
+        decimalLongitude: '-122.2730000',
+        coordinateUncertaintyInMeters: 5,
+      });
+  });
+
+  test('unchecking the date takes the time with it', async ({
+    page,
+    protocolRkey,
+  }) => {
+    await openTargetWithPhoto(page, protocolRkey, EXIF_JPEG);
+    await page.getByLabel(USE_DATE).click();
+    await expect(page.getByLabel(USE_TIME)).toBeDisabled();
+    await expect(page.getByLabel('Time zone')).toHaveCount(0);
+    await addIt(page);
+    await expect
+      .poll(() => draftPhotoMetadata(page))
+      .toEqual({
+        decimalLatitude: '37.8715000',
+        decimalLongitude: '-122.2730000',
+        coordinateUncertaintyInMeters: 5,
+      });
+  });
+
+  test('unchecking the location keeps the date and time', async ({
+    page,
+    protocolRkey,
+  }) => {
+    await openTargetWithPhoto(page, protocolRkey, EXIF_JPEG);
+    await page.getByLabel(USE_LOCATION).click();
+    await addIt(page);
+    await expect
+      .poll(() => draftPhotoMetadata(page))
+      .toEqual({ eventDate: '2026-06-14T09:41:07-07:00' });
+  });
+
+  test("unchecking them all keeps the survey's date and location", async ({
+    page,
+    sql,
+    protocolRkey,
+  }) => {
+    await openTargetWithPhoto(page, protocolRkey, EXIF_JPEG);
+    await page.getByLabel(USE_DATE).click();
+    await page.getByLabel(USE_LOCATION).click();
+    await addIt(page);
 
     await confirmFinishSurvey(page);
     await expect(page).toHaveURL(SURVEY_URL);
     const record = await documentedRecord(sql);
     expect(record.eventDate).not.toBe('2026-06-14T09:41:07-07:00');
     expect(record.decimalLatitude).not.toBe('37.8715000');
+  });
+
+  // The server refuses a date still to come, and a queued survey it refuses
+  // never uploads.
+  test('refuses a time zone that puts the photo in the future', async ({
+    page,
+    protocolRkey,
+  }) => {
+    await page.clock.setFixedTime(new Date('2026-06-14T10:00:00-07:00'));
+    await openTargetWithPhoto(page, protocolRkey, DATE_ONLY_JPEG);
+    await page.getByLabel('Time zone').selectOption('Pacific/Honolulu');
+    await expect(
+      page.getByText('In that time zone, this photo was taken in the future.'),
+    ).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: 'Add photo' }).first(),
+    ).toBeDisabled();
+    await page.getByLabel(USE_TIME).click();
+    await expect(
+      page.getByRole('button', { name: 'Add photo' }).first(),
+    ).toBeEnabled();
   });
 
   test("maps the photo's position so it can be checked", async ({
@@ -679,9 +795,8 @@ test.describe('photo date and location (#112)', () => {
     await page.getByLabel('Organism quantity').fill('4');
     await pickPhoto(page, DATE_ONLY_JPEG);
     // Offers only what the photo has.
-    await expect(
-      page.getByLabel("Use this photo's date", { exact: true }),
-    ).toBeChecked();
+    await expect(page.getByLabel(USE_DATE)).toBeChecked();
+    await expect(page.getByLabel(USE_LOCATION)).toHaveCount(0);
     await expect(page.getByTestId('photo-location-map')).toHaveCount(0);
   });
 
@@ -693,9 +808,9 @@ test.describe('photo date and location (#112)', () => {
     await openFirstTarget(page);
     await page.getByLabel('Organism quantity').fill('4');
     await pickPhoto(page, GPS_ONLY_JPEG);
-    await expect(
-      page.getByLabel("Use this photo's location", { exact: true }),
-    ).toBeChecked();
+    await expect(page.getByLabel(USE_LOCATION)).toBeChecked();
+    await expect(page.getByLabel(USE_DATE)).toHaveCount(0);
+    await expect(page.getByLabel(USE_TIME)).toHaveCount(0);
     await expect(page.getByTestId('photo-location-map')).toBeVisible();
   });
 
@@ -707,7 +822,8 @@ test.describe('photo date and location (#112)', () => {
     await openFirstTarget(page);
     await page.getByLabel('Organism quantity').fill('4');
     await pickPhoto(page, BARE_JPEG);
-    await expect(page.getByLabel(USE_PHOTO)).toHaveCount(0);
+    await expect(page.getByLabel(USE_DATE)).toHaveCount(0);
+    await expect(page.getByLabel(USE_LOCATION)).toHaveCount(0);
   });
 
   test('a further photo of the same individuals offers nothing to use', async ({
@@ -728,7 +844,8 @@ test.describe('photo date and location (#112)', () => {
       buffer: EXIF_JPEG,
     });
     await expect(page.getByLabel('Description')).toBeVisible();
-    await expect(page.getByLabel(USE_PHOTO)).toHaveCount(0);
+    await expect(page.getByLabel(USE_DATE)).toHaveCount(0);
+    await expect(page.getByLabel(USE_LOCATION)).toHaveCount(0);
   });
 });
 
