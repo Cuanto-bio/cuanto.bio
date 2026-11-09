@@ -730,6 +730,11 @@ export async function insertOccurrence(
 ): Promise<void> {
   const surveyUri = record.eventID ?? null;
   if (!surveyUri) return;
+  // Surveys are single-user: only the survey's author can record occurrences
+  // in it. Multi-user surveys may come later, but until then an occurrence
+  // pointing at someone else's survey is not part of it
+  // (https://tangled.org/cuanto.bio/cuanto.bio/issues/119).
+  if (didFromAtUri(surveyUri) !== did) return;
 
   const coords = parseCoords(record.decimalLatitude, record.decimalLongitude);
   const geomExpr = coords

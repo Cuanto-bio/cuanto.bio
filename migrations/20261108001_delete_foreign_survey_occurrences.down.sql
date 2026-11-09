@@ -1,0 +1,2 @@
+-- Data loss is irreversible; nothing to restore. The records remain on their
+-- authors' PDSes.

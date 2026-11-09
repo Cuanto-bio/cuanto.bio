@@ -125,6 +125,7 @@ type Counts = {
   media: number;
   skippedNoProtocol: number;
   skippedNoSurvey: number;
+  skippedForeignSurvey: number;
   skippedNoOccurrence: number;
 };
 
@@ -171,6 +172,7 @@ async function backfillDid(sql: Sql, did: string): Promise<Counts> {
     media: 0,
     skippedNoProtocol: 0,
     skippedNoSurvey: 0,
+    skippedForeignSurvey: 0,
     skippedNoOccurrence: 0,
   };
 
@@ -332,6 +334,19 @@ async function backfillDid(sql: Sql, did: string): Promise<Counts> {
     occurrences.flatMap((rec) => {
       const record = rec.value;
       const surveyUri = record.eventID as string | undefined;
+      // Surveys are single-user; mirrors the guard in insertOccurrence
+      // (https://tangled.org/cuanto.bio/cuanto.bio/issues/119).
+      // Only a well-formed AT-URI counts as foreign; a malformed or non-string
+      // eventID (the cast above is unchecked) falls through to skippedNoSurvey,
+      // since knownSurveys can't hold it. Not parseAtUri, which throws.
+      const surveyDid =
+        typeof surveyUri === 'string'
+          ? /^at:\/\/([^/]+)\/[^/]+\/[^/]+$/.exec(surveyUri)?.[1]
+          : undefined;
+      if (surveyDid && surveyDid !== did) {
+        counts.skippedForeignSurvey++;
+        return [];
+      }
       if (!surveyUri || !knownSurveys.has(surveyUri)) {
         counts.skippedNoSurvey++;
         return [];
@@ -533,6 +548,7 @@ async function main() {
       media: 0,
       skippedNoProtocol: 0,
       skippedNoSurvey: 0,
+      skippedForeignSurvey: 0,
       skippedNoOccurrence: 0,
     };
 
@@ -570,6 +586,11 @@ async function main() {
     if (totals.skippedNoSurvey > 0) {
       console.log(
         `Skipped ${totals.skippedNoSurvey} occurrence(s) with no indexed survey.`,
+      );
+    }
+    if (totals.skippedForeignSurvey > 0) {
+      console.log(
+        `Skipped ${totals.skippedForeignSurvey} occurrence(s) in another user's survey.`,
       );
     }
     if (totals.skippedNoOccurrence > 0) {

@@ -358,8 +358,9 @@ export async function migrateUser(did: string): Promise<void> {
     try {
       await insertIdentification(did, rkey, record as never, res.uri);
     } catch (err) {
-      // Occurrences without an eventID are never written to the occurrences
-      // table (insertOccurrence returns early), so their identifications can't
+      // Occurrences without an eventID, or whose eventID names another user's
+      // survey (#119), are never written to the occurrences table
+      // (insertOccurrence returns early), so their identifications can't
       // satisfy the FK. Skip indexing; the PDS record is still updated above.
       if ((err as { code?: string }).code === '23503') {
         log.warn(
@@ -367,7 +368,7 @@ export async function migrateUser(did: string): Promise<void> {
             uri: res.uri,
             occUri: (record.occurrence as StrongRef | undefined)?.uri,
           },
-          'identification FK: occurrence has no eventID and is not indexed; skipping',
+          'identification FK: occurrence is not indexed; skipping',
         );
       } else {
         throw err;

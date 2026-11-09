@@ -68,6 +68,31 @@ function isUniqueViolation(e: unknown): boolean {
   return (e as { code?: string }).code === '23505';
 }
 
+// Surveys are single-user, so an occurrence only belongs to a survey in its own
+// author's repo (https://tangled.org/cuanto.bio/cuanto.bio/issues/119).
+// Mirrors the guard in insertOccurrence. Returns why the occurrence can't link
+// to its survey, or null if it can. A missing eventID is neither; callers
+// already handle that case. Malformed is reported separately so a bad record
+// isn't logged as a cross-user write.
+function surveyLinkProblem(
+  occurrenceDid: string,
+  surveyUri: string | undefined,
+): 'malformed' | 'foreign' | null {
+  if (!surveyUri) return null;
+  let surveyDid: string;
+  try {
+    surveyDid = parseAtUri(surveyUri).did;
+  } catch {
+    return 'malformed';
+  }
+  return surveyDid === occurrenceDid ? null : 'foreign';
+}
+
+const SURVEY_LINK_PROBLEM_MESSAGES = {
+  malformed: 'occurrence has a malformed eventID',
+  foreign: "occurrence references another user's survey",
+} as const;
+
 // Why a media record is invalid, or null if it isn't. The validator needs a
 // decoded blob ref, so the JSON form tap delivers goes through jsonToLex first.
 // That throws on some input (a `__proto__` key), which has to count as invalid
@@ -421,6 +446,17 @@ export const POST: RequestHandler = async ({ request }) => {
   } else if (evt.collection === OCCURRENCE_NSID) {
     const occurrence = evt.record as unknown as Occurrence;
     const surveyUri = occurrence.eventID;
+    // insertOccurrence would skip this too, but silently, without the FK error
+    // that triggers a survey backfill; checking here keeps it from being
+    // logged as ingested.
+    const linkProblem = surveyLinkProblem(evt.did, surveyUri);
+    if (linkProblem) {
+      log.warn(
+        { atUri, surveyUri },
+        `${SURVEY_LINK_PROBLEM_MESSAGES[linkProblem]}; skipping ingestion`,
+      );
+      return json({ ok: true });
+    }
     let inserted = false;
     let backfillErr: unknown;
     try {
@@ -457,8 +493,12 @@ export const POST: RequestHandler = async ({ request }) => {
     }
   } else if (evt.collection === IDENTIFICATION_NSID) {
     const identification = evt.record as unknown as Identification;
+    // Each skip path below logs its own warning; only a real insert is logged
+    // as ingested.
+    let identificationInserted = false;
     try {
       await insertIdentification(evt.did, evt.rkey, identification, atUri);
+      identificationInserted = true;
     } catch (e) {
       if (isFkViolation(e)) {
         const occurrenceUri = identification.occurrence?.uri;
@@ -470,6 +510,11 @@ export const POST: RequestHandler = async ({ request }) => {
           log.warn({ atUri }, 'identification has no occurrence.uri; skipping');
         } else {
           const occRec = await fetchAtRecord(occurrenceUri);
+          const occSurveyUri = (occRec?.value as Occurrence | undefined)
+            ?.eventID;
+          const occLinkProblem = occRec
+            ? surveyLinkProblem(parseAtUri(occurrenceUri).did, occSurveyUri)
+            : null;
           if (!occRec) {
             log.warn(
               { atUri, occurrenceUri },
@@ -487,6 +532,11 @@ export const POST: RequestHandler = async ({ request }) => {
                 type: (occRec.value as { $type?: string }).$type,
               },
               'fetched record has unexpected $type; skipping occurrence backfill',
+            );
+          } else if (occLinkProblem) {
+            log.warn(
+              { atUri, occurrenceUri, surveyUri: occSurveyUri },
+              `${SURVEY_LINK_PROBLEM_MESSAGES[occLinkProblem]}; skipping identification`,
             );
           } else {
             const occ = occRec.value as Occurrence;
@@ -529,6 +579,7 @@ export const POST: RequestHandler = async ({ request }) => {
                   identification,
                   atUri,
                 );
+                identificationInserted = true;
               } catch (idErr) {
                 if (isFkViolation(idErr)) {
                   log.warn(
@@ -537,12 +588,19 @@ export const POST: RequestHandler = async ({ request }) => {
                   );
                 } else throw idErr;
               }
+            } else {
+              log.warn(
+                { atUri, occurrenceUri, surveyUri: occ.eventID },
+                'survey could not be backfilled; skipping identification',
+              );
             }
           }
         }
       } else throw e;
     }
-    log.info({ atUri }, 'ingested identification');
+    if (identificationInserted) {
+      log.info({ atUri }, 'ingested identification');
+    }
   }
 
   if (evt.collection === REMARK_NSID) {

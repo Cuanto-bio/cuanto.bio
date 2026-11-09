@@ -223,6 +223,21 @@ describe('insertOccurrence', () => {
     );
     expect(mockSql).not.toHaveBeenCalled();
   });
+
+  // https://tangled.org/cuanto.bio/cuanto.bio/issues/119
+  test("skips insert when eventID points at another user's survey", async () => {
+    const record = {
+      ...baseOccurrenceRecord,
+      eventID: 'at://did:plc:other/bio.cuanto.survey/3xyz' as l.AtUriString,
+    };
+    await insertOccurrence(
+      'did:plc:abc',
+      '3occ',
+      record,
+      'at://did:plc:abc/bio.lexicons.temp.v0-1.occurrence/3occ',
+    );
+    expect(mockSql).not.toHaveBeenCalled();
+  });
 });
 
 // ── getLastSurveyByTargetUris ─────────────────────────────────────────────────

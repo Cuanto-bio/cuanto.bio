@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 
 vi.mock('$lib/server/db/survey-protocols', () => ({
   insertProtocol: vi.fn(),
@@ -849,6 +849,110 @@ describe('POST /api/tap/webhook', () => {
     expect(insertOccurrence).toHaveBeenCalledTimes(2);
   });
 
+  // https://tangled.org/cuanto.bio/cuanto.bio/issues/119
+  const foreignSurveyUri = 'at://did:plc:other/bio.cuanto.survey/3svy';
+  const foreignOccurrenceEvent = {
+    ...occurrenceEvent,
+    record: {
+      ...occurrenceEvent.record,
+      record: { ...occurrenceEvent.record.record, eventID: foreignSurveyUri },
+    },
+  };
+
+  test("skips an occurrence that points at another user's survey", async () => {
+    // Without the guard, an FK error here would send the webhook to fetch and
+    // backfill the other user's survey; fetchAtRecord below proves it doesn't.
+    // With the guard in place the rejection is never consumed, and
+    // clearAllMocks in beforeEach would leave it queued for the next test.
+    vi.mocked(insertOccurrence).mockRejectedValueOnce(fkError);
+    onTestFinished(() => {
+      vi.mocked(insertOccurrence).mockReset();
+    });
+    const resp = await POST({
+      request: makeRequest(foreignOccurrenceEvent, VALID_AUTH),
+    } as Parameters<typeof POST>[0]);
+    expect(resp.status).toBe(200);
+    expect(insertOccurrence).not.toHaveBeenCalled();
+    expect(fetchAtRecord).not.toHaveBeenCalled();
+    expect(logMock.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ surveyUri: foreignSurveyUri }),
+      expect.stringContaining("another user's survey"),
+    );
+  });
+
+  test.each([
+    'not-a-uri',
+    'at://did:plc:abc123',
+    'at://did:plc:abc123/bio.cuanto.survey',
+  ])('skips an occurrence with malformed eventID %s as malformed, not foreign', async (eventID) => {
+    const resp = await POST({
+      request: makeRequest(
+        {
+          ...occurrenceEvent,
+          record: {
+            ...occurrenceEvent.record,
+            record: { ...occurrenceEvent.record.record, eventID },
+          },
+        },
+        VALID_AUTH,
+      ),
+    } as Parameters<typeof POST>[0]);
+    expect(resp.status).toBe(200);
+    expect(insertOccurrence).not.toHaveBeenCalled();
+    expect(logMock.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ surveyUri: eventID }),
+      expect.stringContaining('malformed eventID'),
+    );
+    expect(logMock.warn).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringContaining("another user's survey"),
+    );
+  });
+
+  test('skips an identification whose occurrence has a malformed eventID', async () => {
+    vi.mocked(insertIdentification).mockRejectedValueOnce(fkError);
+    vi.mocked(fetchAtRecord).mockResolvedValueOnce({
+      uri: 'at://did:plc:abc123/bio.lexicons.temp.v0-1.occurrence/3occ',
+      cid: TEST_CID,
+      value: {
+        $type: 'bio.lexicons.temp.v0-1.occurrence',
+        eventID: 'not-a-uri',
+      },
+    });
+    const resp = await POST({
+      request: makeRequest(identificationEvent, VALID_AUTH),
+    } as Parameters<typeof POST>[0]);
+    expect(resp.status).toBe(200);
+    expect(insertOccurrence).not.toHaveBeenCalled();
+    expect(logMock.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ surveyUri: 'not-a-uri' }),
+      expect.stringContaining('malformed eventID'),
+    );
+  });
+
+  test("skips an identification whose occurrence is in another user's survey", async () => {
+    vi.mocked(insertIdentification).mockRejectedValueOnce(fkError);
+    vi.mocked(fetchAtRecord).mockResolvedValueOnce({
+      uri: 'at://did:plc:abc123/bio.lexicons.temp.v0-1.occurrence/3occ',
+      cid: TEST_CID,
+      value: {
+        $type: 'bio.lexicons.temp.v0-1.occurrence',
+        eventID: foreignSurveyUri,
+      },
+    });
+    const resp = await POST({
+      request: makeRequest(identificationEvent, VALID_AUTH),
+    } as Parameters<typeof POST>[0]);
+    expect(resp.status).toBe(200);
+    expect(insertOccurrence).not.toHaveBeenCalled();
+    expect(fetchAtRecord).toHaveBeenCalledOnce();
+    expect(insertIdentification).toHaveBeenCalledOnce();
+    expect(logMock.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ surveyUri: foreignSurveyUri }),
+      expect.stringContaining("another user's survey"),
+    );
+  });
+
   const fetchedTargetRecord = {
     uri: 'at://did:plc:abc123/bio.cuanto.protocolTarget/3def',
     cid: TEST_CID,
@@ -1232,6 +1336,70 @@ describe('POST /api/tap/webhook', () => {
     expect(insertSurvey).toHaveBeenCalledOnce();
     expect(insertOccurrence).toHaveBeenCalledTimes(2);
     expect(insertIdentification).toHaveBeenCalledTimes(2);
+  });
+
+  describe("'ingested identification' log", () => {
+    const ingestedLog = [
+      { atUri: expect.any(String) },
+      'ingested identification',
+    ];
+    const postIdentification = () =>
+      POST({
+        request: makeRequest(identificationEvent, VALID_AUTH),
+      } as Parameters<typeof POST>[0]);
+    const occurrenceOnPds = (eventID: string) => ({
+      uri: 'at://did:plc:abc123/bio.lexicons.temp.v0-1.occurrence/3occ',
+      cid: TEST_CID,
+      value: { $type: 'bio.lexicons.temp.v0-1.occurrence', eventID },
+    });
+
+    test('is logged when the identification inserts directly', async () => {
+      await postIdentification();
+      expect(logMock.info).toHaveBeenCalledWith(...ingestedLog);
+    });
+
+    test('is logged when the identification inserts after backfill', async () => {
+      vi.mocked(insertIdentification)
+        .mockRejectedValueOnce(fkError)
+        .mockResolvedValue(undefined);
+      vi.mocked(fetchAtRecord).mockResolvedValueOnce(
+        occurrenceOnPds('at://did:plc:abc123/bio.cuanto.survey/3svy'),
+      );
+      await postIdentification();
+      expect(logMock.info).toHaveBeenCalledWith(...ingestedLog);
+    });
+
+    test('is not logged when the occurrence is not on the PDS', async () => {
+      vi.mocked(insertIdentification).mockRejectedValueOnce(fkError);
+      vi.mocked(fetchAtRecord).mockResolvedValueOnce(null);
+      await postIdentification();
+      expect(logMock.info).not.toHaveBeenCalledWith(...ingestedLog);
+    });
+
+    test("is not logged when the occurrence is in another user's survey", async () => {
+      vi.mocked(insertIdentification).mockRejectedValueOnce(fkError);
+      vi.mocked(fetchAtRecord).mockResolvedValueOnce(
+        occurrenceOnPds('at://did:plc:other/bio.cuanto.survey/3svy'),
+      );
+      await postIdentification();
+      expect(logMock.info).not.toHaveBeenCalledWith(...ingestedLog);
+    });
+
+    test('is not logged, and a warning is, when the survey cannot be backfilled', async () => {
+      vi.mocked(insertIdentification).mockRejectedValueOnce(fkError);
+      vi.mocked(insertOccurrence).mockRejectedValueOnce(fkError);
+      vi.mocked(fetchAtRecord)
+        .mockResolvedValueOnce(
+          occurrenceOnPds('at://did:plc:abc123/bio.cuanto.survey/3svy'),
+        )
+        .mockResolvedValueOnce(null);
+      await postIdentification();
+      expect(logMock.info).not.toHaveBeenCalledWith(...ingestedLog);
+      expect(logMock.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ atUri: expect.any(String) }),
+        expect.stringContaining('skipping identification'),
+      );
+    });
   });
 });
 
