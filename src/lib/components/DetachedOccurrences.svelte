@@ -2,10 +2,12 @@
 // Shown to a survey's owner: occurrences edited outside cuanto so they no
 // longer belong to this survey, with ways to put them back or let them go
 // (https://tangled.org/cuanto.bio/cuanto.bio/issues/121).
+import LinkIcon from '@lucide/svelte/icons/link';
+import Trash2Icon from '@lucide/svelte/icons/trash-2';
 import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 import { parseAtUri } from '$lib/atUri';
+import * as Alert from '$lib/components/alert';
 import Taxon from '$lib/components/Taxon.svelte';
-import * as Alert from '$lib/components/ui/alert';
 import * as AlertDialog from '$lib/components/ui/alert-dialog';
 import { Badge } from '$lib/components/ui/badge';
 import * as Button from '$lib/components/ui/button';
@@ -59,7 +61,7 @@ async function act(
 {/snippet}
 
 {#if occurrences.length > 0}
-  <Alert.Root class="mb-6" data-testid="detached-occurrences">
+  <Alert.Root class="mb-6" data-testid="detached-occurrences" level="warning">
     <TriangleAlert />
     <Alert.Title>
       {occurrences.length === 1
@@ -74,7 +76,7 @@ async function act(
       <ul class="mt-2 flex w-full flex-col gap-3">
         {#each occurrences as occ (occ.atUri)}
           {@const k = occ.atUri}
-          <li class="rounded border px-3 py-2" data-testid="detached-occurrence">
+          <li class="rounded border px-3 py-2 bg-background" data-testid="detached-occurrence">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="text-foreground text-sm font-medium">
                 {@render occurrenceName(occ)}
@@ -82,7 +84,7 @@ async function act(
               <span class="font-mono text-sm">{occ.record.organismQuantity ?? 0}</span>
             </div>
             <div class="mt-1 flex flex-wrap items-center gap-2 text-xs">
-              <Badge variant="outline">Changed outside cuanto</Badge>
+              <Badge variant="secondary">Changed outside cuanto</Badge>
               <span>
                 {detachmentSummary(occ.detachment.reason)} on
                 {new Date(occ.detachment.detectedAt).toLocaleDateString()}
@@ -94,16 +96,21 @@ async function act(
             <div class="mt-2 flex flex-wrap gap-2">
               <Button.Root
                 size="sm"
-                variant="outline"
                 disabled={busy[k]}
                 onclick={() => act(occ, 'reattach')}
               >
+                <LinkIcon />
                 Re-link
               </Button.Root>
               <AlertDialog.Root>
                 <AlertDialog.Trigger>
                   {#snippet child({ props })}
-                    <Button.Root size="sm" variant="outline" disabled={busy[k]} {...props}>
+                    <Button.Root
+                      size="sm"
+                      variant="destructive"
+                      disabled={busy[k]} {...props}
+                    >
+                      <Trash2Icon />
                       Remove from survey
                     </Button.Root>
                   {/snippet}
