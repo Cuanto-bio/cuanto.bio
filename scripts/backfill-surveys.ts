@@ -13,6 +13,12 @@
 //
 // Records are written in FK order: surveys and surveyTargets, then occurrences,
 // then identifications, then remarks and media (which have no FK of their own).
+//
+// Occurrences already indexed under a survey whose PDS record no longer names
+// it (eventID removed, or pointing at another user's survey) are flagged as
+// detached for their owner, as the webhook does for new edits
+// (https://tangled.org/cuanto.bio/cuanto.bio/issues/121). Re-running is safe:
+// a repeat keeps the stored details, and an occurrence linked again is cleared.
 // surveys.protocol_uri references survey_protocols, so a survey whose protocol
 // is not indexed locally is skipped and counted; run
 // `pnpm reindex-protocol <protocol-uri>` for those and re-run.
@@ -127,6 +133,7 @@ type Counts = {
   skippedNoSurvey: number;
   skippedForeignSurvey: number;
   skippedNoOccurrence: number;
+  detached: number;
 };
 
 // Distinct protocol URIs that surveys referenced but that are not indexed
@@ -162,6 +169,109 @@ async function knownUris(
   return new Set(rows.map((r) => r.at_uri));
 }
 
+type DetachReason = 'event_id_removed' | 'foreign_survey';
+
+interface DetachCandidate {
+  at_uri: string;
+  reason: DetachReason;
+  record: string;
+  lat: number | null;
+  lon: number | null;
+}
+
+function detachCandidate(
+  rec: AtRecord,
+  reason: DetachReason,
+  record: Record<string, unknown>,
+  coords: { lat: number; lon: number } | null,
+): DetachCandidate {
+  return {
+    at_uri: rec.uri,
+    reason,
+    record: JSON.stringify(record),
+    lat: coords?.lat ?? null,
+    lon: coords?.lon ?? null,
+  };
+}
+
+// Flags occurrences we index under a survey whose PDS record no longer names
+// it, catching edits made before the webhook started flagging them
+// (https://tangled.org/cuanto.bio/cuanto.bio/issues/121). Mirrors
+// detachOccurrence in src/lib/server/db/surveys.ts, batched: the row takes the
+// current record but keeps survey_uri, and the first detection stores the
+// eventID and surveyTargetID it had. Candidates we never indexed match no row
+// and are left alone. Flagged ones are taken out of the skip counts, since
+// they're accounted for.
+async function flagDetached(
+  sql: Sql,
+  did: string,
+  candidates: DetachCandidate[],
+  counts: Counts,
+): Promise<void> {
+  if (candidates.length === 0) return;
+  const flagged = await sql<{ at_uri: string }[]>`
+    WITH u AS (
+      SELECT * FROM UNNEST(
+        ${candidates.map((c) => c.at_uri)}::text[],
+        ${candidates.map((c) => c.reason)}::text[],
+        ${candidates.map((c) => c.record)}::text[],
+        ${candidates.map((c) => c.lat)}::float8[],
+        ${candidates.map((c) => c.lon)}::float8[]
+      ) AS u(at_uri, reason, record, lat, lon)
+    ), prior AS (
+      SELECT
+        o.at_uri,
+        o.survey_uri,
+        o.record->>'surveyTargetID' AS survey_target_id,
+        u.reason,
+        u.record,
+        u.lat,
+        u.lon
+      FROM occurrences o
+      JOIN u ON u.at_uri = o.at_uri
+      WHERE o.did = ${did}
+    ), issue AS (
+      INSERT INTO record_issues (at_uri, kind, details)
+      SELECT
+        at_uri,
+        'occurrence_detached',
+        jsonb_strip_nulls(jsonb_build_object(
+          'reason', reason,
+          'eventID', survey_uri,
+          'surveyTargetID', survey_target_id
+        ))
+      FROM prior
+      ON CONFLICT (at_uri, kind) DO UPDATE SET
+        details = record_issues.details
+          || jsonb_build_object('reason', EXCLUDED.details->>'reason'),
+        detected_at = CASE
+          WHEN record_issues.details->>'reason'
+            IS DISTINCT FROM EXCLUDED.details->>'reason'
+          THEN now()
+          ELSE record_issues.detected_at
+        END
+    )
+    UPDATE occurrences o SET
+      record = prior.record::jsonb,
+      geom = CASE
+        WHEN prior.lat IS NOT NULL
+        THEN ST_SetSRID(ST_MakePoint(prior.lon, prior.lat), 4326)
+      END
+    FROM prior
+    WHERE o.at_uri = prior.at_uri
+    RETURNING o.at_uri
+  `;
+  const reasonByUri = new Map(candidates.map((c) => [c.at_uri, c.reason]));
+  for (const { at_uri } of flagged) {
+    counts.detached++;
+    if (reasonByUri.get(at_uri) === 'foreign_survey') {
+      counts.skippedForeignSurvey--;
+    } else {
+      counts.skippedNoSurvey--;
+    }
+  }
+}
+
 async function backfillDid(sql: Sql, did: string): Promise<Counts> {
   const counts: Counts = {
     surveys: 0,
@@ -174,6 +284,7 @@ async function backfillDid(sql: Sql, did: string): Promise<Counts> {
     skippedNoSurvey: 0,
     skippedForeignSurvey: 0,
     skippedNoOccurrence: 0,
+    detached: 0,
   };
 
   const atProtoData = await idResolver.did.resolveAtprotoData(did);
@@ -330,6 +441,11 @@ async function backfillDid(sql: Sql, did: string): Promise<Counts> {
     occurrences.map((rec) => rec.value.eventID as string | undefined),
   );
 
+  // Occurrences that no longer name one of this user's surveys. Any we already
+  // index under a survey get flagged below rather than left stale
+  // (https://tangled.org/cuanto.bio/cuanto.bio/issues/121).
+  const detachCandidates: DetachCandidate[] = [];
+
   const occurrenceRows = dedupeByUri(
     occurrences.flatMap((rec) => {
       const record = rec.value;
@@ -343,18 +459,28 @@ async function backfillDid(sql: Sql, did: string): Promise<Counts> {
         typeof surveyUri === 'string'
           ? /^at:\/\/([^/]+)\/[^/]+\/[^/]+$/.exec(surveyUri)?.[1]
           : undefined;
+      const coords = parseCoords(
+        record.decimalLatitude,
+        record.decimalLongitude,
+      );
       if (surveyDid && surveyDid !== did) {
         counts.skippedForeignSurvey++;
+        detachCandidates.push(
+          detachCandidate(rec, 'foreign_survey', record, coords),
+        );
         return [];
+      }
+      // Mirrors the webhook: a missing eventID detaches, a malformed one
+      // doesn't.
+      if (surveyUri === undefined) {
+        detachCandidates.push(
+          detachCandidate(rec, 'event_id_removed', record, coords),
+        );
       }
       if (!surveyUri || !knownSurveys.has(surveyUri)) {
         counts.skippedNoSurvey++;
         return [];
       }
-      const coords = parseCoords(
-        record.decimalLatitude,
-        record.decimalLongitude,
-      );
       return [
         {
           at_uri: rec.uri,
@@ -392,7 +518,16 @@ async function backfillDid(sql: Sql, did: string): Promise<Counts> {
         geom = EXCLUDED.geom
     `;
     counts.occurrences += occurrenceRows.length;
+    // Linked to a survey again, which undoes any earlier detachment; mirrors
+    // clearOccurrenceDetached.
+    await sql`
+      DELETE FROM record_issues
+      WHERE kind = 'occurrence_detached'
+        AND at_uri = ANY(${occurrenceRows.map((r) => r.at_uri)}::text[])
+    `;
   }
+
+  await flagDetached(sql, did, dedupeByUri(detachCandidates), counts);
 
   const knownOccurrences = await knownUris(
     sql,
@@ -550,6 +685,7 @@ async function main() {
       skippedNoSurvey: 0,
       skippedForeignSurvey: 0,
       skippedNoOccurrence: 0,
+      detached: 0,
     };
 
     for (const did of dids) {
@@ -561,7 +697,8 @@ async function main() {
         console.log(
           `  ${did}: ${counts.surveys} survey(s), ${counts.surveyTargets} target(s), ` +
             `${counts.occurrences} occurrence(s), ${counts.identifications} identification(s), ` +
-            `${counts.remarks} remark(s), ${counts.media} photo(s)`,
+            `${counts.remarks} remark(s), ${counts.media} photo(s)` +
+            (counts.detached > 0 ? `, ${counts.detached} detached` : ''),
         );
       } catch (err) {
         // One unreachable PDS should not abandon the remaining repos.
@@ -574,6 +711,12 @@ async function main() {
         `${totals.occurrences} occurrence(s), ${totals.identifications} identification(s), ` +
         `${totals.remarks} remark(s), ${totals.media} photo(s).`,
     );
+    if (totals.detached > 0) {
+      console.log(
+        `Flagged ${totals.detached} occurrence(s) edited outside cuanto so they no ` +
+          'longer belong to their survey; their owners will see them on the survey.',
+      );
+    }
     if (totals.skippedNoProtocol > 0) {
       console.log(
         `\nSkipped ${totals.skippedNoProtocol} survey(s) under ${missingProtocols.size} ` +
