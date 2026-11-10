@@ -4,6 +4,12 @@ vi.mock('$lib/server/db/occurrences', () => ({
   getOccurrenceByRkeyAndDid: vi.fn(),
   updateOccurrenceRecord: vi.fn(),
   deleteOccurrenceByUri: vi.fn(),
+  getOccurrenceDetachment: vi.fn(),
+}));
+
+vi.mock('$lib/server/db/surveys', () => ({
+  insertOccurrence: vi.fn(),
+  clearOccurrenceDetached: vi.fn(),
 }));
 
 vi.mock('$lib/server/pds', () => {
@@ -25,6 +31,7 @@ vi.mock('$lib/server/pds', () => {
 
 vi.mock('$lib/server/db/identifications', () => ({
   insertIdentification: vi.fn(),
+  deleteIdentificationsByOccurrenceUris: vi.fn(),
 }));
 
 vi.mock('$lib/server/survey-records', () => ({
@@ -35,12 +42,20 @@ vi.mock('$lib/logger', () => ({
   default: { child: vi.fn().mockReturnValue({ error: vi.fn() }) },
 }));
 
-import { insertIdentification } from '$lib/server/db/identifications';
+import {
+  deleteIdentificationsByOccurrenceUris,
+  insertIdentification,
+} from '$lib/server/db/identifications';
 import {
   deleteOccurrenceByUri,
   getOccurrenceByRkeyAndDid,
+  getOccurrenceDetachment,
   updateOccurrenceRecord,
 } from '$lib/server/db/occurrences';
+import {
+  clearOccurrenceDetached,
+  insertOccurrence,
+} from '$lib/server/db/surveys';
 import {
   createRecord,
   deleteRecord,
@@ -491,6 +506,154 @@ describe('DELETE /api/occurrences/[rkey]', () => {
     expect(await res.json()).toMatchObject({
       error: 'pds_permission_required',
       permissionRequired: true,
+    });
+  });
+});
+
+// https://tangled.org/cuanto.bio/cuanto.bio/issues/121
+describe('PATCH /api/occurrences/[rkey] — detached occurrences', () => {
+  const SURVEY_URI = `at://${DID}/bio.cuanto.survey/svy1`;
+  // What another client left on the PDS: eventID and surveyTargetID removed.
+  const {
+    eventID: _e,
+    surveyTargetID: _t,
+    ...detachedRecord
+  } = BASE_OCCURRENCE.record;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(putRecord).mockResolvedValue({ uri: OCC_URI, cid: FAKE_CID });
+    vi.mocked(getOccurrenceByRkeyAndDid).mockResolvedValue({
+      ...BASE_OCCURRENCE,
+      record: detachedRecord,
+    } as never);
+    vi.mocked(getOccurrenceDetachment).mockResolvedValue({
+      reason: 'event_id_removed',
+      eventID: SURVEY_URI,
+      surveyTargetID: OLD_TARGET_URI,
+    });
+    vi.mocked(fetchAtRecord).mockResolvedValue({
+      uri: OCC_URI,
+      cid: FAKE_CID,
+      value: { ...detachedRecord, organismQuantity: '5' },
+    });
+  });
+
+  describe('reattach', () => {
+    test('restores eventID and a missing surveyTargetID onto the PDS record', async () => {
+      const res = await callPatch({ action: 'reattach' });
+      expect(res.status).toBe(200);
+      // Built from the PDS's current record, which may be newer than ours.
+      const expected = {
+        ...detachedRecord,
+        organismQuantity: '5',
+        eventID: SURVEY_URI,
+        surveyTargetID: OLD_TARGET_URI,
+      };
+      expect(putRecord).toHaveBeenCalledWith(
+        DID,
+        'bio.lexicons.temp.v0-1.occurrence',
+        RKEY,
+        expected,
+      );
+      expect(insertOccurrence).toHaveBeenCalledWith(
+        DID,
+        RKEY,
+        expected,
+        OCC_URI,
+      );
+      expect(clearOccurrenceDetached).toHaveBeenCalledWith(OCC_URI);
+    });
+
+    test('keeps a surveyTargetID the record still has', async () => {
+      const otherTarget = `at://${DID}/bio.cuanto.surveyTarget/other`;
+      vi.mocked(fetchAtRecord).mockResolvedValue({
+        uri: OCC_URI,
+        cid: FAKE_CID,
+        value: { ...detachedRecord, surveyTargetID: otherTarget },
+      });
+      await callPatch({ action: 'reattach' });
+      expect(vi.mocked(putRecord).mock.calls[0][3]).toMatchObject({
+        eventID: SURVEY_URI,
+        surveyTargetID: otherTarget,
+      });
+    });
+
+    test("restores its own target over one from another user's survey", async () => {
+      // Moved to someone else's survey elsewhere, target and all: that target
+      // is theirs, so it can't count toward this survey.
+      vi.mocked(getOccurrenceDetachment).mockResolvedValue({
+        reason: 'foreign_survey',
+        eventID: SURVEY_URI,
+        surveyTargetID: OLD_TARGET_URI,
+      });
+      vi.mocked(fetchAtRecord).mockResolvedValue({
+        uri: OCC_URI,
+        cid: FAKE_CID,
+        value: {
+          ...detachedRecord,
+          eventID: 'at://did:test:someone-else/bio.cuanto.survey/theirs',
+          surveyTargetID:
+            'at://did:test:someone-else/bio.cuanto.surveyTarget/theirs',
+        },
+      });
+      await callPatch({ action: 'reattach' });
+      expect(vi.mocked(putRecord).mock.calls[0][3]).toMatchObject({
+        eventID: SURVEY_URI,
+        surveyTargetID: OLD_TARGET_URI,
+      });
+    });
+
+    test('leaves an incidental without a surveyTargetID', async () => {
+      vi.mocked(getOccurrenceDetachment).mockResolvedValue({
+        reason: 'event_id_removed',
+        eventID: SURVEY_URI,
+      });
+      await callPatch({ action: 'reattach' });
+      expect(vi.mocked(putRecord).mock.calls[0][3]).not.toHaveProperty(
+        'surveyTargetID',
+      );
+    });
+
+    test('returns 409 for an occurrence that is not detached', async () => {
+      vi.mocked(getOccurrenceDetachment).mockResolvedValue(null);
+      const res = await callPatch({ action: 'reattach' });
+      expect(res.status).toBe(409);
+      expect(putRecord).not.toHaveBeenCalled();
+    });
+
+    test('returns 404 when the record is gone from the PDS', async () => {
+      vi.mocked(fetchAtRecord).mockResolvedValue(null);
+      const res = await callPatch({ action: 'reattach' });
+      expect(res.status).toBe(404);
+      expect(putRecord).not.toHaveBeenCalled();
+    });
+
+    test('keeps the flag when the PDS write fails', async () => {
+      vi.mocked(putRecord).mockRejectedValue(new PdsSessionExpiredError());
+      const res = await callPatch({ action: 'reattach' });
+      expect(res.status).toBe(401);
+      expect(clearOccurrenceDetached).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('remove-from-survey', () => {
+    test('drops the index row and its identifications without touching the PDS', async () => {
+      const res = await callPatch({ action: 'remove-from-survey' });
+      expect(res.status).toBe(200);
+      expect(deleteIdentificationsByOccurrenceUris).toHaveBeenCalledWith([
+        OCC_URI,
+      ]);
+      expect(deleteOccurrenceByUri).toHaveBeenCalledWith(OCC_URI);
+      expect(putRecord).not.toHaveBeenCalled();
+      expect(deleteRecord).not.toHaveBeenCalled();
+    });
+
+    test('returns 409 for an occurrence that is not detached', async () => {
+      vi.mocked(getOccurrenceDetachment).mockResolvedValue(null);
+      const res = await callPatch({ action: 'remove-from-survey' });
+      expect(res.status).toBe(409);
+      expect(deleteOccurrenceByUri).not.toHaveBeenCalled();
     });
   });
 });

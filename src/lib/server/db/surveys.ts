@@ -2,7 +2,12 @@ import { didFromAtUri } from '$lib/atUri';
 import type { Main as AtProtocolTarget } from '$lib/lexicons/bio/cuanto/protocolTarget.defs.js';
 import type { Main as AtSurvey } from '$lib/lexicons/bio/cuanto/survey.defs.js';
 import type { Main as AtOccurrence } from '$lib/lexicons/bio/lexicons/temp/v0-1/occurrence.defs.js';
-import type { Occurrence, Survey } from '$lib/offline/db';
+import type {
+  DetachedOccurrence,
+  Occurrence,
+  OccurrenceDetachment,
+  Survey,
+} from '$lib/offline/db';
 import type { SurveyParams } from '$lib/surveys.js';
 import { getIdentificationsForOccurrences } from './identifications.js';
 import sql from './index.js';
@@ -96,7 +101,7 @@ export async function getOccurrencesForSurveys(
   if (surveyUris.length === 0) return [];
   return sql<OccurrenceRowForSurvey[]>`
     SELECT o.at_uri, o.survey_uri, o.record, st.protocol_target_uri
-    FROM occurrences o
+    FROM survey_occurrences o
     LEFT JOIN survey_targets st ON st.at_uri = o.record->>'surveyTargetID'
     WHERE o.survey_uri = ANY(${surveyUris})
   `;
@@ -130,7 +135,7 @@ export async function getLastSurveyByTargetUris(
       COALESCE(s.event_date, s.created_at) AS survey_date,
       u.handle                             AS survey_handle,
       s.rkey                               AS survey_rkey
-    FROM occurrences o
+    FROM survey_occurrences o
     JOIN survey_targets st ON st.at_uri = o.record->>'surveyTargetID'
     JOIN surveys s ON s.at_uri = o.survey_uri
     JOIN users u   ON u.did    = s.did
@@ -247,7 +252,68 @@ export async function getSurveyDetailByHandleAndRkey(
       ),
     ),
   );
-  return detail;
+  const [withDetached] = await attachDetachedOccurrences([detail]);
+  return withDetached;
+}
+
+interface DetachedOccurrenceRow {
+  survey_uri: string;
+  at_uri: string;
+  record: AtOccurrence;
+  protocol_target_uri: string | null;
+  details: OccurrenceDetachment;
+  detected_at: Date;
+}
+
+/**
+ * Adds each survey's detachedOccurrences: occurrences indexed under it that
+ * were edited elsewhere so they no longer belong to it
+ * (https://tangled.org/cuanto.bio/cuanto.bio/issues/121). Their record may have
+ * lost its surveyTargetID too, so the target is resolved from the one they had
+ * when detached.
+ *
+ * Every endpoint whose surveys the client caches has to call this, for the
+ * reason given at attachRemarks: a payload without them replaces a cached copy
+ * that had them, and the owner's survey page renders from that cache.
+ */
+export async function attachDetachedOccurrences(
+  surveys: Survey[],
+): Promise<Survey[]> {
+  if (surveys.length === 0) return surveys;
+  const rows = await sql<DetachedOccurrenceRow[]>`
+    SELECT
+      o.survey_uri,
+      o.at_uri,
+      o.record,
+      st.protocol_target_uri,
+      ri.details,
+      ri.detected_at
+    FROM occurrences o
+    JOIN record_issues ri
+      ON ri.at_uri = o.at_uri AND ri.kind = 'occurrence_detached'
+    LEFT JOIN survey_targets st ON st.at_uri = ri.details->>'surveyTargetID'
+    WHERE o.survey_uri = ANY(${surveys.map((s) => s.atUri)})
+    ORDER BY ri.detected_at, o.at_uri
+  `;
+  const idents = await getIdentificationsForOccurrences(
+    rows.map((r) => r.at_uri),
+  );
+  const bySurvey = new Map<string, DetachedOccurrence[]>();
+  for (const r of rows) {
+    const list = bySurvey.get(r.survey_uri) ?? [];
+    list.push({
+      atUri: r.at_uri,
+      record: r.record,
+      protocolTargetUri: r.protocol_target_uri ?? undefined,
+      identification: idents.get(r.at_uri),
+      detachment: { ...r.details, detectedAt: r.detected_at.toISOString() },
+    });
+    bySurvey.set(r.survey_uri, list);
+  }
+  return surveys.map((s) => ({
+    ...s,
+    detachedOccurrences: bySurvey.get(s.atUri) ?? [],
+  }));
 }
 
 /**
@@ -329,7 +395,7 @@ export async function getSurveysPage(
   if (params.taxonID) {
     wheres.push(sql`EXISTS (
       SELECT 1
-      FROM occurrences o
+      FROM survey_occurrences o
       JOIN survey_targets st ON st.at_uri = o.record->>'surveyTargetID'
       JOIN protocol_targets pt ON pt.at_uri = st.protocol_target_uri
       CROSS JOIN LATERAL jsonb_array_elements(pt.record->'scope') AS scope
@@ -587,7 +653,7 @@ export function streamTargetedOccurrencesByProtocolUri(protocolUri: string) {
       r.record->>'body'  AS occurrence_remarks
     FROM surveys s
     JOIN survey_targets st ON st.did = s.did AND st.protocol_uri = s.protocol_uri
-    JOIN occurrences o
+    JOIN survey_occurrences o
       ON o.survey_uri = s.at_uri
       AND o.record->>'surveyTargetID' = st.at_uri
     LEFT JOIN identifications i
@@ -616,7 +682,7 @@ export function streamAbsencesByProtocolUri(protocolUri: string) {
       NULL               AS occurrence_remarks
     FROM surveys s
     JOIN survey_targets st ON st.did = s.did AND st.protocol_uri = s.protocol_uri
-    LEFT JOIN occurrences o
+    LEFT JOIN survey_occurrences o
       ON o.survey_uri = s.at_uri
       AND o.record->>'surveyTargetID' = st.at_uri
     WHERE s.protocol_uri = ${protocolUri}
@@ -659,7 +725,7 @@ export function streamIncidentalOccurrencesByProtocolUri(protocolUri: string) {
       true               AS is_presence,
       r.record->>'body'  AS occurrence_remarks
     FROM surveys s
-    JOIN occurrences o
+    JOIN survey_occurrences o
       ON o.survey_uri = s.at_uri
       AND (o.record->>'surveyTargetID' IS NULL OR o.record->>'surveyTargetID' = '')
     LEFT JOIN identifications i
@@ -756,6 +822,78 @@ export async function insertOccurrence(
       survey_uri = EXCLUDED.survey_uri,
       record = EXCLUDED.record,
       geom = EXCLUDED.geom
+  `;
+}
+
+export type DetachReason = OccurrenceDetachment['reason'];
+
+/**
+ * Records that an indexed occurrence was edited outside cuanto so it no longer
+ * belongs to the survey it's indexed under
+ * (https://tangled.org/cuanto.bio/cuanto.bio/issues/121).
+ *
+ * The row takes the current record so it's never stale, but keeps survey_uri,
+ * so the survey's owner can see what left and re-link it. The first detection
+ * stores the eventID and surveyTargetID the occurrence had; a later detached
+ * update only changes the reason, since its record has already lost them.
+ * detected_at moves with the reason, since the UI shows them together; a
+ * repeat of the same reason (some unrelated edit) keeps the original date.
+ *
+ * Returns false, writing nothing, when the occurrence was never indexed: then
+ * it never belonged to a survey here and there's nothing to flag.
+ */
+export async function detachOccurrence(
+  atUri: string,
+  record: AtOccurrence,
+  reason: DetachReason,
+): Promise<boolean> {
+  const coords = parseCoords(record.decimalLatitude, record.decimalLongitude);
+  const geomExpr = coords
+    ? sql`ST_SetSRID(ST_MakePoint(${coords.lon}, ${coords.lat}), 4326)`
+    : sql`NULL`;
+
+  const rows = await sql<{ at_uri: string }[]>`
+    WITH prior AS (
+      SELECT at_uri, survey_uri, record->>'surveyTargetID' AS survey_target_id
+      FROM occurrences
+      WHERE at_uri = ${atUri}
+    ), issue AS (
+      INSERT INTO record_issues (at_uri, kind, details)
+      SELECT
+        at_uri,
+        'occurrence_detached',
+        jsonb_strip_nulls(jsonb_build_object(
+          'reason', ${reason}::text,
+          'eventID', survey_uri,
+          'surveyTargetID', survey_target_id
+        ))
+      FROM prior
+      ON CONFLICT (at_uri, kind) DO UPDATE SET
+        details = record_issues.details
+          || jsonb_build_object('reason', EXCLUDED.details->>'reason'),
+        detected_at = CASE
+          WHEN record_issues.details->>'reason'
+            IS DISTINCT FROM EXCLUDED.details->>'reason'
+          THEN now()
+          ELSE record_issues.detected_at
+        END
+    )
+    UPDATE occurrences o SET
+      record = ${sql.json(record as Parameters<typeof sql.json>[0])},
+      geom = ${geomExpr}
+    FROM prior
+    WHERE o.at_uri = prior.at_uri
+    RETURNING o.at_uri
+  `;
+  return rows.length > 0;
+}
+
+// Called whenever an occurrence is (re)linked to a survey, which undoes any
+// earlier detachment.
+export async function clearOccurrenceDetached(atUri: string): Promise<void> {
+  await sql`
+    DELETE FROM record_issues
+    WHERE at_uri = ${atUri} AND kind = 'occurrence_detached'
   `;
 }
 

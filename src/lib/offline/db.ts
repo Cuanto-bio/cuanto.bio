@@ -80,6 +80,18 @@ export interface OccurrenceMedia {
   license?: string;
 }
 
+// What an occurrence pointed at before it was edited outside cuanto so it no
+// longer belongs to its survey (https://tangled.org/cuanto.bio/cuanto.bio/issues/121).
+export interface OccurrenceDetachment {
+  reason: 'event_id_removed' | 'foreign_survey';
+  eventID: string;
+  surveyTargetID?: string;
+}
+
+export interface DetachedOccurrence extends Occurrence {
+  detachment: OccurrenceDetachment & { detectedAt: string };
+}
+
 export interface Survey {
   atUri: string;
   did: string;
@@ -91,6 +103,10 @@ export interface Survey {
   protocolTitle: string;
   record: AtSurvey;
   occurrences: Occurrence[];
+  // Occurrences indexed under this survey that have since been edited
+  // elsewhere so they no longer belong to it. Kept apart from occurrences so
+  // nothing counts them; only the detail endpoints fill this in.
+  detachedOccurrences?: DetachedOccurrence[];
   // The bio.lexicons.temp.v0-1.remark record named by record.eventRemarksID,
   // hydrated server-side. App-level only (not part of the survey record):
   // the remark is its own record with its own license so authored prose can be

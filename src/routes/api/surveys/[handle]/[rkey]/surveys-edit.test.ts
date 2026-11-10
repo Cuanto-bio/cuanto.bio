@@ -354,6 +354,57 @@ describe('DELETE /api/surveys/[handle]/[rkey]', () => {
     expect(deleteRecord).not.toHaveBeenCalledWith(identUri);
     expect(deleteOccurrencesBySurveyUri).not.toHaveBeenCalled();
   });
+
+  // https://tangled.org/cuanto.bio/cuanto.bio/issues/121
+  describe('detached occurrences', () => {
+    const DETACHED_URI = `at://${DID}/${OCC_NSID}/detached1`;
+    const DETACHED_IDENT_URI = `at://${DID}/${IDENT_NSID}/ident2`;
+
+    beforeEach(() => {
+      // Still indexed under the survey, so its row goes with it, but left
+      // out of survey.occurrences and getOccurrencesForSurveys.
+      vi.mocked(getSurveyDetailByHandleAndRkey).mockResolvedValue({
+        ...FAKE_SURVEY,
+        detachedOccurrences: [
+          {
+            atUri: DETACHED_URI,
+            record: { $type: OCC_NSID },
+            detachment: {
+              reason: 'event_id_removed',
+              eventID: SURVEY_URI,
+              detectedAt: '2026-11-09T00:00:00.000Z',
+            },
+          },
+        ],
+      } as never);
+      vi.mocked(deleteIdentificationsByOccurrenceUris).mockImplementation(
+        async (uris) =>
+          uris.includes(DETACHED_URI) ? [{ at_uri: DETACHED_IDENT_URI }] : [],
+      );
+      vi.mocked(deleteOccurrencesBySurveyUri).mockResolvedValue([
+        { at_uri: DETACHED_URI },
+      ]);
+    });
+
+    test('clears their local identifications so the rows can go', async () => {
+      const resp = await callDelete(DID, 'deleteOccurrences=false');
+      expect(resp.status).toBe(204);
+      expect(deleteIdentificationsByOccurrenceUris).toHaveBeenCalledWith(
+        expect.arrayContaining([DETACHED_URI]),
+      );
+      expect(deleteRecord).not.toHaveBeenCalledWith(DETACHED_IDENT_URI);
+    });
+
+    test('never deletes their records from the PDS', async () => {
+      const resp = await callDelete(DID);
+      expect(resp.status).toBe(204);
+      expect(deleteIdentificationsByOccurrenceUris).toHaveBeenCalledWith(
+        expect.arrayContaining([DETACHED_URI]),
+      );
+      expect(deleteRecord).not.toHaveBeenCalledWith(DETACHED_URI);
+      expect(deleteRecord).not.toHaveBeenCalledWith(DETACHED_IDENT_URI);
+    });
+  });
 });
 
 describe('PUT /api/surveys/[handle]/[rkey]', () => {

@@ -19,6 +19,8 @@ vi.mock('$lib/server/db/surveys', () => ({
   insertOccurrence: vi.fn(),
   deleteOccurrenceByAtUri: vi.fn(),
   countOccurrencesBySurveyTargetUri: vi.fn(),
+  detachOccurrence: vi.fn(() => Promise.resolve(false)),
+  clearOccurrenceDetached: vi.fn(),
 }));
 
 // Hoisted so the vi.mock factory below can close over it: every log.child()
@@ -94,8 +96,10 @@ import {
   tombstoneSurveyTargetByUri,
 } from '$lib/server/db/survey-targets';
 import {
+  clearOccurrenceDetached,
   countOccurrencesBySurveyTargetUri,
   deleteOccurrenceByAtUri,
+  detachOccurrence,
   insertOccurrence,
   insertSurvey,
 } from '$lib/server/db/surveys';
@@ -1617,5 +1621,100 @@ describe('POST /api/tap/webhook — media', () => {
     expect(deleteMediaByAtUri).toHaveBeenCalledWith(
       `at://did:plc:abc123/${MEDIA_NSID}/3med`,
     );
+  });
+});
+
+// https://tangled.org/cuanto.bio/cuanto.bio/issues/121
+describe('POST /api/tap/webhook — detached occurrences', () => {
+  const OCC_URI = 'at://did:plc:abc123/bio.lexicons.temp.v0-1.occurrence/3occ';
+  const updateWith = (record: Record<string, unknown>) => ({
+    ...occurrenceEvent,
+    record: { ...occurrenceEvent.record, action: 'update', record },
+  });
+  const post = (body: unknown) =>
+    POST({
+      request: makeRequest(body, VALID_AUTH),
+    } as Parameters<typeof POST>[0]);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(detachOccurrence).mockResolvedValue(false);
+  });
+
+  test('detaches an indexed occurrence whose eventID was removed', async () => {
+    vi.mocked(detachOccurrence).mockResolvedValueOnce(true);
+    const { eventID: _, ...record } = occurrenceEvent.record.record;
+    const resp = await post(updateWith(record));
+    expect(resp.status).toBe(200);
+    expect(detachOccurrence).toHaveBeenCalledWith(
+      OCC_URI,
+      record,
+      'event_id_removed',
+    );
+    expect(insertOccurrence).not.toHaveBeenCalled();
+  });
+
+  test("detaches an indexed occurrence now pointing at another user's survey", async () => {
+    vi.mocked(detachOccurrence).mockResolvedValueOnce(true);
+    const record = {
+      ...occurrenceEvent.record.record,
+      eventID: 'at://did:plc:someoneelse/bio.cuanto.survey/3svy',
+    };
+    const resp = await post(updateWith(record));
+    expect(resp.status).toBe(200);
+    expect(detachOccurrence).toHaveBeenCalledWith(
+      OCC_URI,
+      record,
+      'foreign_survey',
+    );
+    expect(insertOccurrence).not.toHaveBeenCalled();
+  });
+
+  test('still skips a foreign-survey occurrence that was never indexed', async () => {
+    const record = {
+      ...occurrenceEvent.record.record,
+      eventID: 'at://did:plc:someoneelse/bio.cuanto.survey/3svy',
+    };
+    const resp = await post(updateWith(record));
+    expect(resp.status).toBe(200);
+    expect(insertOccurrence).not.toHaveBeenCalled();
+    expect(clearOccurrenceDetached).not.toHaveBeenCalled();
+  });
+
+  test('does not detach over a malformed eventID', async () => {
+    const record = { ...occurrenceEvent.record.record, eventID: 'not-a-uri' };
+    const resp = await post(updateWith(record));
+    expect(resp.status).toBe(200);
+    expect(detachOccurrence).not.toHaveBeenCalled();
+  });
+
+  test('clears the flag when an update links the occurrence to a survey', async () => {
+    const resp = await post(updateWith(occurrenceEvent.record.record));
+    expect(resp.status).toBe(200);
+    expect(detachOccurrence).not.toHaveBeenCalled();
+    expect(insertOccurrence).toHaveBeenCalledOnce();
+    expect(clearOccurrenceDetached).toHaveBeenCalledWith(OCC_URI);
+  });
+
+  test('clears the flag on an occurrence ingested along with its survey', async () => {
+    vi.mocked(listAtRecords).mockResolvedValueOnce([
+      {
+        uri: OCC_URI,
+        cid: TEST_CID,
+        value: occurrenceEvent.record.record,
+      },
+    ]);
+    const resp = await post(surveyEvent);
+    expect(resp.status).toBe(200);
+    expect(insertOccurrence).toHaveBeenCalledOnce();
+    expect(clearOccurrenceDetached).toHaveBeenCalledWith(OCC_URI);
+  });
+
+  test('leaves the flag when the linked survey cannot be ingested', async () => {
+    vi.mocked(insertOccurrence).mockRejectedValueOnce({ code: '23503' });
+    vi.mocked(fetchAtRecord).mockResolvedValueOnce(null);
+    const resp = await post(updateWith(occurrenceEvent.record.record));
+    expect(resp.status).toBe(200);
+    expect(clearOccurrenceDetached).not.toHaveBeenCalled();
   });
 });

@@ -355,7 +355,7 @@ export async function getProtocolStats(
             END
           ), 0)::float8                                                    AS total_individuals
         FROM matching_surveys ms
-        JOIN occurrences o ON o.survey_uri = ms.at_uri
+        JOIN survey_occurrences o ON o.survey_uri = ms.at_uri
         JOIN survey_targets st ON st.at_uri = o.record->>'surveyTargetID'
       )
       SELECT
@@ -390,7 +390,7 @@ export async function getProtocolStats(
             )::float8                                                           AS total_count,
             COUNT(DISTINCT o.survey_uri)::int                                  AS survey_count
           FROM surveys s
-          JOIN occurrences o ON o.survey_uri = s.at_uri
+          JOIN survey_occurrences o ON o.survey_uri = s.at_uri
           JOIN survey_targets st ON st.at_uri = o.record->>'surveyTargetID'
           LEFT JOIN protocol_targets pt ON pt.at_uri = st.protocol_target_uri
           LEFT JOIN identifications i
@@ -446,7 +446,7 @@ export async function getProtocolStats(
         )::float8                                                           AS total_count,
         COUNT(DISTINCT o.survey_uri)::int                                  AS survey_count
       FROM surveys s
-      JOIN occurrences o ON o.survey_uri = s.at_uri
+      JOIN survey_occurrences o ON o.survey_uri = s.at_uri
       JOIN survey_targets st ON st.at_uri = o.record->>'surveyTargetID'
       LEFT JOIN protocol_targets pt ON pt.at_uri = st.protocol_target_uri
       WHERE TRUE
@@ -484,7 +484,7 @@ export async function getProtocolStats(
           b.week_start,
           ${organismQuantitySum} AS total_count
         FROM binned b
-        JOIN occurrences o ON o.survey_uri = b.at_uri
+        JOIN survey_occurrences o ON o.survey_uri = b.at_uri
         JOIN survey_targets st ON st.at_uri = o.record->>'surveyTargetID'
         GROUP BY st.protocol_target_uri, b.week_start
       )
@@ -512,7 +512,7 @@ export async function getProtocolStats(
               b.week_start,
               ${organismQuantitySum} AS total_count
             FROM binned b
-            JOIN occurrences o ON o.survey_uri = b.at_uri
+            JOIN survey_occurrences o ON o.survey_uri = b.at_uri
             JOIN survey_targets st ON st.at_uri = o.record->>'surveyTargetID'
             LEFT JOIN identifications i
               ON i.occurrence_uri = o.at_uri
@@ -594,7 +594,7 @@ export async function getProtocolStats(
             COUNT(DISTINCT o.survey_uri)::int                                   AS survey_count,
             COUNT(*) OVER ()::int                                               AS total_taxon_count
           FROM surveys s
-          JOIN occurrences o ON o.survey_uri = s.at_uri
+          JOIN survey_occurrences o ON o.survey_uri = s.at_uri
           LEFT JOIN identifications i
             ON i.occurrence_uri = o.at_uri
            AND i.at_uri = o.record->'acceptedIdentificationID'->>'uri'
@@ -626,7 +626,7 @@ export async function getProtocolStats(
           ${organismQuantitySum} AS total_count,
           COUNT(DISTINCT b.at_uri)::int AS survey_count
         FROM binned b
-        JOIN occurrences o ON o.survey_uri = b.at_uri
+        JOIN survey_occurrences o ON o.survey_uri = b.at_uri
         LEFT JOIN identifications i
           ON i.occurrence_uri = o.at_uri
          AND i.at_uri = o.record->'acceptedIdentificationID'->>'uri'

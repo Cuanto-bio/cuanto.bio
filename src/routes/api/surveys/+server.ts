@@ -24,6 +24,7 @@ import { attachMedia } from '$lib/server/db/media';
 import type { ProtocolRow } from '$lib/server/db/survey-protocols';
 import { getProtocolByUri } from '$lib/server/db/survey-protocols';
 import {
+  attachDetachedOccurrences,
   attachRemarks,
   getOccurrencesForSurveys,
   getProtocolTargetsByUri,
@@ -71,13 +72,15 @@ export const GET: RequestHandler = async ({ locals }) => {
     identification: identsByOccurrence.get(o.at_uri),
   }));
   return json(
-    // /app/surveys caches these, so they carry the remark and photos for the
-    // same reason /api/sync does (see attachRemarks).
-    await attachMedia(
-      await attachRemarks(
-        toSurveyResponse(
-          surveys,
-          groupOccurrencesBySurvey(occurrencesWithIdents),
+    // /app/surveys caches these, so they carry the remark, photos and detached
+    // occurrences for the same reason /api/sync does (see attachRemarks).
+    await attachDetachedOccurrences(
+      await attachMedia(
+        await attachRemarks(
+          toSurveyResponse(
+            surveys,
+            groupOccurrencesBySurvey(occurrencesWithIdents),
+          ),
         ),
       ),
     ),

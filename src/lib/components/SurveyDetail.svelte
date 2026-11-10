@@ -19,6 +19,10 @@ import { Badge } from '$lib/components/ui/badge';
 import * as Card from '$lib/components/ui/card';
 import * as Dialog from '$lib/components/ui/dialog';
 import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
+import {
+  detachedOccurrenceTaxon,
+  detachmentSummary,
+} from '$lib/detachedOccurrences';
 import { generateGpx } from '$lib/gpx';
 import { licenseHref, licenseLabel } from '$lib/licenses';
 import type {
@@ -561,6 +565,34 @@ const externalLinkProps =
     <ul class="flex flex-col gap-0">
       {#each incidentalOccs as occurrence (occurrence.atUri)}
         {@render surveyTargetRow({ occurrences: [occurrence], taxon: occurrence.identification })}
+      {/each}
+    </ul>
+  {/if}
+
+  <!--
+    Explains why counts changed after an edit made outside cuanto (issue #121).
+    The owner gets DetachedOccurrences instead, with ways to fix it.
+  -->
+  {#if !editable && survey.detachedOccurrences?.length}
+    <h2 class="mb-3 mt-6 text-lg font-semibold">
+      No longer in this survey ({survey.detachedOccurrences.length})
+    </h2>
+    <ul class="flex flex-col gap-2" data-testid="detached-occurrence-notes">
+      {#each survey.detachedOccurrences as occurrence (occurrence.atUri)}
+        {@const name = detachedOccurrenceTaxon(occurrence, protocol.targets)}
+        <li class="rounded border px-4 py-3">
+          <span class="text-sm">
+            {#if name.taxon}
+              <Taxon taxon={name.taxon} />
+            {:else}
+              {name.verbatimTargetScope ?? 'Unknown taxon'}
+            {/if}
+          </span>
+          <p class="text-muted-foreground mt-1 text-xs">
+            {detachmentSummary(occurrence.detachment.reason)} on
+            {new Date(occurrence.detachment.detectedAt).toLocaleDateString()}; not counted here.
+          </p>
+        </li>
       {/each}
     </ul>
   {/if}

@@ -1,14 +1,24 @@
 import type { l } from '@atproto/lex';
 import { json } from '@sveltejs/kit';
+import { didFromAtUri } from '$lib/atUri';
 import * as Identification from '$lib/lexicons/bio/lexicons/temp/v0-1/identification';
+import type { Main as AtOccurrence } from '$lib/lexicons/bio/lexicons/temp/v0-1/occurrence.defs';
 import logger from '$lib/logger';
 import { ownMediaUris } from '$lib/media';
-import { insertIdentification } from '$lib/server/db/identifications';
+import {
+  deleteIdentificationsByOccurrenceUris,
+  insertIdentification,
+} from '$lib/server/db/identifications';
 import {
   deleteOccurrenceByUri,
   getOccurrenceByRkeyAndDid,
+  getOccurrenceDetachment,
   updateOccurrenceRecord,
 } from '$lib/server/db/occurrences';
+import {
+  clearOccurrenceDetached,
+  insertOccurrence,
+} from '$lib/server/db/surveys';
 import { inatFetch } from '$lib/server/inat';
 import {
   createRecord,
@@ -153,6 +163,62 @@ export const PATCH: RequestHandler = async ({ request, locals, params }) => {
         { err },
         'Failed to update occurrence during convert-to-incidental',
       );
+      return json({ error: 'Failed to update occurrence' }, { status: 502 });
+    }
+    return json({ ok: true });
+  }
+
+  // Both act on an occurrence edited outside cuanto so it no longer belongs to
+  // the survey it's indexed under
+  // (https://tangled.org/cuanto.bio/cuanto.bio/issues/121).
+  if (action === 'reattach' || action === 'remove-from-survey') {
+    const detachment = await getOccurrenceDetachment(occurrence.at_uri);
+    if (!detachment)
+      return json({ error: 'Occurrence is not detached' }, { status: 409 });
+
+    if (action === 'remove-from-survey') {
+      // Only our index forgets it; the record on the PDS is the user's and
+      // stays as the other client left it. identifications.occurrence_uri has
+      // no ON DELETE CASCADE, so they go first.
+      await deleteIdentificationsByOccurrenceUris([occurrence.at_uri]);
+      await deleteOccurrenceByUri(occurrence.at_uri);
+      return json({ ok: true });
+    }
+
+    try {
+      // Start from the PDS's copy: the edit that detached it happened
+      // elsewhere, and there may have been more since our last ingest.
+      const current = await fetchAtRecord(occurrence.at_uri);
+      if (!current) return json({ error: 'Not found on PDS' }, { status: 404 });
+      const currentRecord = current.value as AtOccurrence;
+      // Restore the target only if it's gone, never over one set since. One in
+      // another user's repo came with a move to their survey and can't count
+      // toward this one, so it's replaced too.
+      const currentTargetID =
+        currentRecord.surveyTargetID &&
+        didFromAtUri(currentRecord.surveyTargetID) === did
+          ? currentRecord.surveyTargetID
+          : undefined;
+      const surveyTargetID = currentTargetID ?? detachment.surveyTargetID;
+      const updated: AtOccurrence = {
+        ...currentRecord,
+        eventID: detachment.eventID as l.AtUriString,
+        ...(surveyTargetID
+          ? { surveyTargetID: surveyTargetID as l.AtUriString }
+          : {}),
+      };
+      await putRecord(
+        did,
+        'bio.lexicons.temp.v0-1.occurrence',
+        occurrence.rkey,
+        updated,
+      );
+      await insertOccurrence(did, occurrence.rkey, updated, occurrence.at_uri);
+      await clearOccurrenceDetached(occurrence.at_uri);
+    } catch (err) {
+      const authResp = pdsAuthErrorResponse(err);
+      if (authResp) return authResp;
+      log.error({ err }, 'Failed to reattach occurrence');
       return json({ error: 'Failed to update occurrence' }, { status: 502 });
     }
     return json({ ok: true });

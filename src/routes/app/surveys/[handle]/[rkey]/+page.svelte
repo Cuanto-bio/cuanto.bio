@@ -1,5 +1,6 @@
 <script lang="ts">
 import { invalidateAll } from '$app/navigation';
+import DetachedOccurrences from '$lib/components/DetachedOccurrences.svelte';
 import OrphanedOccurrences from '$lib/components/OrphanedOccurrences.svelte';
 import SurveyDetail from '$lib/components/SurveyDetail.svelte';
 import { type CachedSurvey, cacheSurvey } from '$lib/offline/db';
@@ -18,6 +19,13 @@ async function refreshSurvey() {
 }
 </script>
 
+{#if data.isOwner && data.survey.detachedOccurrences?.length}
+  <DetachedOccurrences
+    occurrences={data.survey.detachedOccurrences}
+    targets={data.protocol.targets}
+    onSuccess={refreshSurvey}
+  />
+{/if}
 <SurveyDetail
   survey={data.survey}
   protocol={data.protocol}

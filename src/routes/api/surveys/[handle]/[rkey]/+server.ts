@@ -191,9 +191,20 @@ export const DELETE: RequestHandler = async ({ params, locals, url }) => {
   // survey and its occurrence or we might get foreign key violations in our
   // local db
   const identRows = await deleteIdentificationsByOccurrenceUris(occurrenceUris);
+  // Detached occurrences (https://tangled.org/cuanto.bio/cuanto.bio/issues/121)
+  // are still indexed under this survey, so their rows go with it either way,
+  // but they were taken out of it elsewhere: only our index forgets them and
+  // their identifications, never the PDS.
+  const detachedUris = new Set(
+    (survey.detachedOccurrences ?? []).map((o) => o.atUri),
+  );
+  if (detachedUris.size > 0)
+    await deleteIdentificationsByOccurrenceUris([...detachedUris]);
 
   if (deleteOccurrences) {
-    const deletedOccs = await deleteOccurrencesBySurveyUri(survey.atUri);
+    const deletedOccs = (
+      await deleteOccurrencesBySurveyUri(survey.atUri)
+    ).filter(({ at_uri }) => !detachedUris.has(at_uri));
     for (const { at_uri } of identRows) {
       try {
         await deleteRecord(at_uri);

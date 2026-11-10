@@ -22,6 +22,7 @@ vi.mock('$lib/server/db/surveys', () => ({
   groupOccurrencesBySurvey: vi.fn(),
   toSurveyResponse: vi.fn(),
   attachRemarks: vi.fn((surveys) => Promise.resolve(surveys)),
+  attachDetachedOccurrences: vi.fn((surveys) => Promise.resolve(surveys)),
 }));
 
 vi.mock('$lib/server/db/identifications', () => ({

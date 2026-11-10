@@ -10,6 +10,7 @@ vi.mock('$lib/server/db/surveys', () => ({
   groupOccurrencesBySurvey: vi.fn(),
   toSurveyResponse: vi.fn(),
   attachRemarks: vi.fn(),
+  attachDetachedOccurrences: vi.fn((surveys) => Promise.resolve(surveys)),
 }));
 
 vi.mock('$lib/server/db/identifications', () => ({
@@ -23,6 +24,7 @@ vi.mock('$lib/server/db/survey-protocols', () => ({
 import { getIdentificationsForOccurrences } from '$lib/server/db/identifications';
 import { getFollowedProtocolsByDid } from '$lib/server/db/survey-protocols';
 import {
+  attachDetachedOccurrences,
   attachRemarks,
   getOccurrencesForSurveys,
   getSurveysByDid,
@@ -146,5 +148,32 @@ describe('GET /api/sync — event remarks', () => {
       surveys: { eventRemark?: { body: string } }[];
     };
     expect(body.surveys[0].eventRemark?.body).toBe('Foggy.');
+  });
+});
+
+// https://tangled.org/cuanto.bio/cuanto.bio/issues/121
+describe('GET /api/sync — detached occurrences', () => {
+  test('carries them on the surveys it hands the offline cache', async () => {
+    // Like remarks: cacheSurvey overwrites the whole entry, so a sync payload
+    // without them would hide them from the owner's survey page.
+    const surveys = [{ atUri: SURVEY_URI, occurrences: [] }];
+    const withDetached = [
+      { ...surveys[0], detachedOccurrences: [{ atUri: TARGETED_URI }] },
+    ];
+    vi.mocked(attachRemarks).mockResolvedValue(
+      surveys as unknown as Awaited<ReturnType<typeof attachRemarks>>,
+    );
+    vi.mocked(attachDetachedOccurrences).mockResolvedValue(
+      withDetached as unknown as Awaited<
+        ReturnType<typeof attachDetachedOccurrences>
+      >,
+    );
+
+    const resp = await GET({ locals: { did: DID } } as unknown as Parameters<
+      typeof GET
+    >[0]);
+    const body = await resp.json();
+    expect(attachDetachedOccurrences).toHaveBeenCalledWith(surveys);
+    expect(body.surveys).toEqual(withDetached);
   });
 });

@@ -32,8 +32,11 @@ import {
   tombstoneSurveyTargetByUri,
 } from '$lib/server/db/survey-targets';
 import {
+  clearOccurrenceDetached,
   countOccurrencesBySurveyTargetUri,
+  type DetachReason,
   deleteOccurrenceByAtUri,
+  detachOccurrence,
   insertOccurrence,
   insertSurvey,
 } from '$lib/server/db/surveys';
@@ -185,6 +188,9 @@ async function ingestOccurrencesForSurvey(
     if (occurrence.eventID === surveyUri) {
       const { rkey: oRkey } = parseAtUri(o.uri);
       await insertOccurrence(did, oRkey, occurrence, o.uri);
+      // It names this survey again, so any earlier detachment is undone
+      // (https://tangled.org/cuanto.bio/cuanto.bio/issues/121).
+      await clearOccurrenceDetached(o.uri);
     }
   }
 }
@@ -450,6 +456,28 @@ export const POST: RequestHandler = async ({ request }) => {
     // that triggers a survey backfill; checking here keeps it from being
     // logged as ingested.
     const linkProblem = surveyLinkProblem(evt.did, surveyUri);
+    // An occurrence we already index under a survey, edited elsewhere so it no
+    // longer names that survey, is flagged for its owner rather than left
+    // stale (https://tangled.org/cuanto.bio/cuanto.bio/issues/121). A
+    // malformed eventID isn't a deliberate edit, so it isn't flagged.
+    const detachReason: DetachReason | null = !surveyUri
+      ? 'event_id_removed'
+      : linkProblem === 'foreign'
+        ? 'foreign_survey'
+        : null;
+    if (detachReason) {
+      if (await detachOccurrence(atUri, occurrence, detachReason)) {
+        log.warn(
+          { atUri, surveyUri, reason: detachReason },
+          'occurrence detached from its survey',
+        );
+        return json({ ok: true });
+      }
+      if (!surveyUri) {
+        log.info({ atUri }, 'occurrence has no eventID; skipping ingestion');
+        return json({ ok: true });
+      }
+    }
     if (linkProblem) {
       log.warn(
         { atUri, surveyUri },
@@ -480,6 +508,7 @@ export const POST: RequestHandler = async ({ request }) => {
       } else throw e;
     }
     if (inserted) {
+      await clearOccurrenceDetached(atUri);
       log.info({ atUri }, 'ingested occurrence');
     } else {
       // backfillSurvey returned false, or the recovery attempt itself failed

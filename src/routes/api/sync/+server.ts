@@ -3,6 +3,7 @@ import { getIdentificationsForOccurrences } from '$lib/server/db/identifications
 import { attachMedia } from '$lib/server/db/media';
 import { getFollowedProtocolsByDid } from '$lib/server/db/survey-protocols';
 import {
+  attachDetachedOccurrences,
   attachRemarks,
   getOccurrencesForSurveys,
   getSurveysByDid,
@@ -34,13 +35,16 @@ export const GET: RequestHandler = async ({ locals }) => {
 
   return json({
     followedProtocols,
-    // The client caches these wholesale, so they have to carry the remark and
-    // photos or the cached copy loses them (see attachRemarks).
-    surveys: await attachMedia(
-      await attachRemarks(
-        toSurveyResponse(
-          surveys,
-          groupOccurrencesBySurvey(occurrencesWithIdents),
+    // The client caches these wholesale, so they have to carry the remark,
+    // photos and detached occurrences or the cached copy loses them (see
+    // attachRemarks).
+    surveys: await attachDetachedOccurrences(
+      await attachMedia(
+        await attachRemarks(
+          toSurveyResponse(
+            surveys,
+            groupOccurrencesBySurvey(occurrencesWithIdents),
+          ),
         ),
       ),
     ),

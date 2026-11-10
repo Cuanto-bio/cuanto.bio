@@ -1,4 +1,5 @@
 import type { Main as AtOccurrence } from '$lib/lexicons/bio/lexicons/temp/v0-1/occurrence.defs.js';
+import type { OccurrenceDetachment } from '$lib/offline/db';
 import sql from './index.js';
 
 export interface OccurrenceRow {
@@ -30,6 +31,17 @@ export async function updateOccurrenceRecord(
     SET record = ${sql.json(record as Parameters<typeof sql.json>[0])}
     WHERE at_uri = ${atUri}
   `;
+}
+
+// Null when the occurrence isn't detached from its survey.
+export async function getOccurrenceDetachment(
+  atUri: string,
+): Promise<OccurrenceDetachment | null> {
+  const [row] = await sql<{ details: OccurrenceDetachment }[]>`
+    SELECT details FROM record_issues
+    WHERE at_uri = ${atUri} AND kind = 'occurrence_detached'
+  `;
+  return row?.details ?? null;
 }
 
 export async function deleteOccurrenceByUri(atUri: string): Promise<void> {
