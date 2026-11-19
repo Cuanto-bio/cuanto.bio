@@ -72,6 +72,15 @@ vi.mock('$lib/server/db/remarks', () => ({
   deleteRemarkByAtUri: vi.fn(),
 }));
 
+vi.mock('$lib/server/db/taxon-mismatches', () => ({
+  getIndexedTaxon: vi.fn(() => Promise.resolve(null)),
+}));
+
+vi.mock('$lib/server/occurrence-taxon-check', () => ({
+  checkOccurrenceTaxon: vi.fn(),
+  recheckOccurrencesForIdentification: vi.fn(),
+}));
+
 vi.mock('$lib/server/db/media', () => ({
   insertMedia: vi.fn(),
   deleteMediaByAtUri: vi.fn(),
@@ -103,7 +112,12 @@ import {
   insertOccurrence,
   insertSurvey,
 } from '$lib/server/db/surveys';
+import { getIndexedTaxon } from '$lib/server/db/taxon-mismatches';
 import { insertUser } from '$lib/server/db/users';
+import {
+  checkOccurrenceTaxon,
+  recheckOccurrencesForIdentification,
+} from '$lib/server/occurrence-taxon-check';
 import { fetchAtRecord, listAtRecords, resolveHandle } from '$lib/server/pds';
 import { POST } from './+server';
 
@@ -1716,5 +1730,61 @@ describe('POST /api/tap/webhook — detached occurrences', () => {
     const resp = await post(updateWith(occurrenceEvent.record.record));
     expect(resp.status).toBe(200);
     expect(clearOccurrenceDetached).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /api/tap/webhook — taxon mismatches', () => {
+  const OCC_URI = 'at://did:plc:abc123/bio.lexicons.temp.v0-1.occurrence/3occ';
+  const post = (body: unknown) =>
+    POST({
+      request: makeRequest(body, VALID_AUTH),
+    } as Parameters<typeof POST>[0]);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(detachOccurrence).mockResolvedValue(false);
+  });
+
+  test('checks an ingested occurrence against the taxon its row had before', async () => {
+    const prior = { taxonID: 'https://www.inaturalist.org/taxa/1' };
+    vi.mocked(getIndexedTaxon).mockResolvedValueOnce(prior);
+    const resp = await post(occurrenceEvent);
+    expect(resp.status).toBe(200);
+    expect(getIndexedTaxon).toHaveBeenCalledWith(OCC_URI);
+    expect(vi.mocked(getIndexedTaxon).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(insertOccurrence).mock.invocationCallOrder[0],
+    );
+    expect(checkOccurrenceTaxon).toHaveBeenCalledWith(
+      OCC_URI,
+      occurrenceEvent.record.record,
+      prior,
+    );
+  });
+
+  test('does not check a detached occurrence', async () => {
+    vi.mocked(detachOccurrence).mockResolvedValueOnce(true);
+    const { eventID: _, ...record } = occurrenceEvent.record.record;
+    await post({
+      ...occurrenceEvent,
+      record: { ...occurrenceEvent.record, action: 'update', record },
+    });
+    expect(checkOccurrenceTaxon).not.toHaveBeenCalled();
+  });
+
+  test('does not check an occurrence that was not ingested', async () => {
+    vi.mocked(insertOccurrence).mockRejectedValueOnce(
+      Object.assign(new Error('fk'), { code: '23503' }),
+    );
+    vi.mocked(fetchAtRecord).mockResolvedValueOnce(null);
+    await post(occurrenceEvent);
+    expect(checkOccurrenceTaxon).not.toHaveBeenCalled();
+  });
+
+  test('rechecks occurrences waiting on an ingested identification', async () => {
+    const resp = await post(identificationEvent);
+    expect(resp.status).toBe(200);
+    expect(recheckOccurrencesForIdentification).toHaveBeenCalledWith(
+      'at://did:plc:abc123/bio.lexicons.temp.v0-1.identification/3ident',
+    );
   });
 });

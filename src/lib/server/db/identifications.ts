@@ -84,3 +84,23 @@ export async function insertIdentification(
       record = EXCLUDED.record
   `;
 }
+
+export async function getIdentificationRecord(
+  atUri: string,
+): Promise<AtIdentification | null> {
+  const [row] = await sql<{ record: AtIdentification }[]>`
+    SELECT record FROM identifications WHERE at_uri = ${atUri}
+  `;
+  return row?.record ?? null;
+}
+
+// Every identification of an occurrence, by anyone, oldest first.
+export async function getIdentificationsByOccurrenceUri(
+  occurrenceUri: string,
+): Promise<{ at_uri: string; did: string; record: AtIdentification }[]> {
+  return sql<{ at_uri: string; did: string; record: AtIdentification }[]>`
+    SELECT at_uri, did, record FROM identifications
+    WHERE occurrence_uri = ${occurrenceUri}
+    ORDER BY indexed_at, at_uri
+  `;
+}

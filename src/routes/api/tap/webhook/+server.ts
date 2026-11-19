@@ -40,8 +40,13 @@ import {
   insertOccurrence,
   insertSurvey,
 } from '$lib/server/db/surveys';
+import { getIndexedTaxon } from '$lib/server/db/taxon-mismatches';
 import { insertUser } from '$lib/server/db/users';
 import logger from '$lib/server/logger';
+import {
+  checkOccurrenceTaxon,
+  recheckOccurrencesForIdentification,
+} from '$lib/server/occurrence-taxon-check';
 import {
   fetchAtRecord,
   fetchAvatarUrl,
@@ -485,6 +490,10 @@ export const POST: RequestHandler = async ({ request }) => {
       );
       return json({ ok: true });
     }
+    // Read before the insert overwrites it: an update that removes the accepted
+    // taxon can only be told from one that never had it by what was indexed
+    // (https://tangled.org/cuanto.bio/cuanto.bio/issues/122).
+    const priorTaxon = await getIndexedTaxon(atUri);
     let inserted = false;
     let backfillErr: unknown;
     try {
@@ -509,6 +518,7 @@ export const POST: RequestHandler = async ({ request }) => {
     }
     if (inserted) {
       await clearOccurrenceDetached(atUri);
+      await checkOccurrenceTaxon(atUri, occurrence, priorTaxon);
       log.info({ atUri }, 'ingested occurrence');
     } else {
       // backfillSurvey returned false, or the recovery attempt itself failed
@@ -628,6 +638,7 @@ export const POST: RequestHandler = async ({ request }) => {
       } else throw e;
     }
     if (identificationInserted) {
+      await recheckOccurrencesForIdentification(atUri);
       log.info({ atUri }, 'ingested identification');
     }
   }

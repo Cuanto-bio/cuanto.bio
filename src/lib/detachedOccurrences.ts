@@ -2,7 +2,7 @@
 // belong to their survey (https://tangled.org/cuanto.bio/cuanto.bio/issues/121).
 import type { TaxonProp } from '$lib/components/Taxon.svelte';
 import type {
-  DetachedOccurrence,
+  Occurrence,
   OccurrenceDetachment,
   Target,
   TaxonScope,
@@ -11,10 +11,11 @@ import type {
 
 /**
  * What to call a detached occurrence: the target it used to count toward, since
- * that's how the survey listed it, or else its identification.
+ * that's how the survey listed it, or else its identification. Also names a
+ * flagged one (issue #122) by the target it counts toward.
  */
 export function detachedOccurrenceTaxon(
-  occurrence: DetachedOccurrence,
+  occurrence: Occurrence,
   targets: Target[],
 ): { taxon?: TaxonProp; verbatimTargetScope?: string } {
   const target = occurrence.protocolTargetUri

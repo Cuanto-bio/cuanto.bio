@@ -53,7 +53,7 @@ async function searchTaxa<T>(
  * can be a taxon iNat has since made inactive (e.g. a synonym). is_active
  * accepts true or false, not both.
  */
-async function searchTaxaIncludingInactive<T extends { id: number }>(
+export async function searchTaxaIncludingInactive<T extends { id: number }>(
   ids: number[],
   fields: string,
   signal: AbortSignal,

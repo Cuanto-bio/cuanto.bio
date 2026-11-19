@@ -3,9 +3,19 @@ import { invalidateAll } from '$app/navigation';
 import DetachedOccurrences from '$lib/components/DetachedOccurrences.svelte';
 import OrphanedOccurrences from '$lib/components/OrphanedOccurrences.svelte';
 import SurveyDetail from '$lib/components/SurveyDetail.svelte';
+import TaxonMismatches from '$lib/components/TaxonMismatches.svelte';
 import { type CachedSurvey, cacheSurvey } from '$lib/offline/db';
 
 let { data } = $props();
+
+const taxonMismatches = $derived(
+  data.survey.occurrences.filter(
+    (
+      o,
+    ): o is typeof o & { taxonMismatch: NonNullable<typeof o.taxonMismatch> } =>
+      !!o.taxonMismatch,
+  ),
+);
 
 async function refreshSurvey() {
   const res = await fetch(
@@ -22,6 +32,13 @@ async function refreshSurvey() {
 {#if data.isOwner && data.survey.detachedOccurrences?.length}
   <DetachedOccurrences
     occurrences={data.survey.detachedOccurrences}
+    targets={data.protocol.targets}
+    onSuccess={refreshSurvey}
+  />
+{/if}
+{#if data.isOwner}
+  <TaxonMismatches
+    occurrences={taxonMismatches}
     targets={data.protocol.targets}
     onSuccess={refreshSurvey}
   />

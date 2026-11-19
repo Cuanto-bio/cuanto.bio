@@ -6,6 +6,7 @@ import type {
   DetachedOccurrence,
   Occurrence,
   OccurrenceDetachment,
+  OccurrenceTaxonMismatch,
   Survey,
 } from '$lib/offline/db';
 import type { SurveyParams } from '$lib/surveys.js';
@@ -47,6 +48,11 @@ interface OccurrenceRowForSurvey {
   // used to relate occurrences to a protocol's targets. Not part of the lexicon
   // record (an app-level convenience). Optional so test fixtures can omit it.
   protocol_target_uri?: string | null;
+  // Set when the occurrence is flagged as no longer fitting its target
+  // (https://tangled.org/cuanto.bio/cuanto.bio/issues/122). Optional for the
+  // same reason.
+  taxon_mismatch?: OccurrenceTaxonMismatch | null;
+  taxon_mismatch_at?: Date | null;
 }
 
 interface ProtocolTargetRow {
@@ -100,9 +106,20 @@ export async function getOccurrencesForSurveys(
 ): Promise<OccurrenceRowForSurvey[]> {
   if (surveyUris.length === 0) return [];
   return sql<OccurrenceRowForSurvey[]>`
-    SELECT o.at_uri, o.survey_uri, o.record, st.protocol_target_uri
+    SELECT
+      o.at_uri,
+      o.survey_uri,
+      o.record,
+      st.protocol_target_uri,
+      ri.details AS taxon_mismatch,
+      ri.detected_at AS taxon_mismatch_at
     FROM survey_occurrences o
     LEFT JOIN survey_targets st ON st.at_uri = o.record->>'surveyTargetID'
+    -- Kept and pending flags are hidden; see TaxonMismatchDetails.
+    LEFT JOIN record_issues ri
+      ON ri.at_uri = o.at_uri
+      AND ri.kind = 'occurrence_taxon_mismatch'
+      AND NOT ri.details ?| array['keptTaxonID', 'pendingIdentification']
     WHERE o.survey_uri = ANY(${surveyUris})
   `;
 }
@@ -200,6 +217,14 @@ export function groupOccurrencesBySurvey(
       record: o.record,
       protocolTargetUri: o.protocol_target_uri ?? undefined,
       identification: o.identification,
+      ...(o.taxon_mismatch && o.taxon_mismatch_at
+        ? {
+            taxonMismatch: {
+              ...o.taxon_mismatch,
+              detectedAt: o.taxon_mismatch_at.toISOString(),
+            },
+          }
+        : {}),
     });
     map.set(o.survey_uri, list);
   }

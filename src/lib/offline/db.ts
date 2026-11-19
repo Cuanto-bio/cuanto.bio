@@ -67,6 +67,19 @@ export interface Occurrence {
   };
   // The media records named by record.media, hydrated server-side.
   media?: OccurrenceMedia[];
+  // Set when the occurrence's accepted taxon no longer fits the target it
+  // counts toward. App-level only, hydrated server-side.
+  taxonMismatch?: OccurrenceTaxonMismatch & { detectedAt: string };
+}
+
+// Why an occurrence's accepted taxon no longer fits its survey target, and
+// what it had before the edit that caused it
+// (https://tangled.org/cuanto.bio/cuanto.bio/issues/122). taxonID and
+// acceptedIdentificationID are absent if it had none.
+export interface OccurrenceTaxonMismatch {
+  reason: 'taxon_removed' | 'out_of_scope';
+  taxonID?: string;
+  acceptedIdentificationID?: { uri: string; cid: string };
 }
 
 export interface OccurrenceMedia {

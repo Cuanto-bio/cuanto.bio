@@ -35,6 +35,7 @@ import type {
 import { type LoadedTrack, loadSurveyTrack } from '$lib/offline/track';
 import { parseQuantity } from '$lib/targetOccurrences';
 import { createTargetFilter } from '$lib/targets.svelte';
+import { taxonMismatchSummary } from '$lib/taxonMismatches';
 import Button from './Button.svelte';
 import Handle from './handle.svelte';
 import * as Table from './ui/table';
@@ -285,6 +286,17 @@ const externalLinkProps =
             {opts.verbatimTargetScope ?? 'Unknown'}
           {/if}
         </span>
+        <!-- Still counted; the owner resolves it from TaxonMismatches (issue #122). -->
+        {#each occurrences.filter((o) => o.taxonMismatch) as occurrence (occurrence.atUri)}
+          {#if occurrence.taxonMismatch}
+            <span class="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
+              <Badge variant="secondary" data-testid="taxon-mismatch-badge">
+                Taxon changed outside cuanto
+              </Badge>
+              {taxonMismatchSummary(occurrence.taxonMismatch.reason)}
+            </span>
+          {/if}
+        {/each}
         {#each remarked as occurrence (occurrence.atUri)}
           {#if occurrence.remark}
             <div class="text-muted-foreground space-y-1 text-sm">
