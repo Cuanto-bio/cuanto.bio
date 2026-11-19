@@ -480,6 +480,71 @@ describe('PUT /api/surveys/[handle]/[rkey]', () => {
     expect(insertOccurrence).toHaveBeenCalled();
   });
 
+  // An occurrence's taxon can have been changed outside cuanto and kept by
+  // its owner; a survey edit that leaves its target alone mustn't overwrite it
+  // (https://tangled.org/cuanto.bio/cuanto.bio/issues/122).
+  describe("an existing occurrence's accepted taxon", () => {
+    const SURVEY_TARGET_URI = `at://${DID}/bio.cuanto.surveyTarget/target1`;
+    const TARGET_TAXON = 'https://www.inaturalist.org/taxa/1';
+    const KEPT_TAXON = 'https://www.inaturalist.org/taxa/2';
+
+    function surveyWithOcc(fields: Record<string, unknown>) {
+      return {
+        ...FAKE_SURVEY_WITH_OCC,
+        occurrences: [
+          {
+            ...FAKE_SURVEY_WITH_OCC.occurrences[0],
+            record: {
+              ...FAKE_SURVEY_WITH_OCC.occurrences[0].record,
+              surveyTargetID: SURVEY_TARGET_URI,
+              ...fields,
+            },
+          },
+        ],
+      };
+    }
+
+    async function editCount(surveyTargetUri = TARGET_URI) {
+      const resp = await callPut(DID, {
+        ...basePutBody,
+        occurrences: [
+          {
+            atUri: OCC_URI,
+            surveyTargetUri,
+            taxonID: TARGET_TAXON,
+            organismQuantity: '5',
+          },
+        ],
+      });
+      expect(resp.status).toBe(200);
+      return putsTo(OCC_NSID)[0].record as Record<string, unknown>;
+    }
+
+    test('is kept when its target is unchanged', async () => {
+      vi.mocked(getSurveyDetailByHandleAndRkey).mockResolvedValue(
+        surveyWithOcc({ taxonID: KEPT_TAXON }) as never,
+      );
+      expect((await editCount()).taxonID).toBe(KEPT_TAXON);
+    });
+
+    test('stays absent when its target is unchanged', async () => {
+      vi.mocked(getSurveyDetailByHandleAndRkey).mockResolvedValue(
+        surveyWithOcc({}) as never,
+      );
+      expect(await editCount()).not.toHaveProperty('taxonID');
+    });
+
+    test("takes the new target's taxon when its target changes", async () => {
+      vi.mocked(getSurveyDetailByHandleAndRkey).mockResolvedValue(
+        surveyWithOcc({ taxonID: KEPT_TAXON }) as never,
+      );
+      const record = await editCount(
+        `at://${DID}/bio.cuanto.protocolTarget/target2`,
+      );
+      expect(record.taxonID).toBe(TARGET_TAXON);
+    });
+  });
+
   test('preserves an existing occurrence at zero count when not explicitly deleted (#24)', async () => {
     vi.mocked(getSurveyDetailByHandleAndRkey).mockResolvedValue(
       FAKE_SURVEY_WITH_OCC as never,

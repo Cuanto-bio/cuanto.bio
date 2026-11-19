@@ -181,6 +181,23 @@ async function backfillProtocol(protocolUri: string): Promise<boolean> {
   return true;
 }
 
+/**
+ * Indexes an occurrence and checks its accepted taxon against its target
+ * (https://tangled.org/cuanto.bio/cuanto.bio/issues/122). Every path that
+ * indexes an occurrence from its PDS record goes through here or does the
+ * same: the insert overwrites the taxon a later event would compare against.
+ */
+async function indexOccurrence(
+  did: string,
+  rkey: string,
+  record: Occurrence,
+  atUri: string,
+): Promise<void> {
+  const prior = await getIndexedTaxon(atUri);
+  await insertOccurrence(did, rkey, record, atUri);
+  await checkOccurrenceTaxon(atUri, record, prior);
+}
+
 async function ingestOccurrencesForSurvey(
   did: string,
   surveyUri: string,
@@ -192,7 +209,7 @@ async function ingestOccurrencesForSurvey(
     const occurrence = o.value as Occurrence;
     if (occurrence.eventID === surveyUri) {
       const { rkey: oRkey } = parseAtUri(o.uri);
-      await insertOccurrence(did, oRkey, occurrence, o.uri);
+      await indexOccurrence(did, oRkey, occurrence, o.uri);
       // It names this survey again, so any earlier detachment is undone
       // (https://tangled.org/cuanto.bio/cuanto.bio/issues/121).
       await clearOccurrenceDetached(o.uri);
@@ -582,7 +599,7 @@ export const POST: RequestHandler = async ({ request }) => {
             const { did: occDid, rkey: occRkey } = parseAtUri(occurrenceUri);
             let occurrenceInserted = false;
             try {
-              await insertOccurrence(occDid, occRkey, occ, occurrenceUri);
+              await indexOccurrence(occDid, occRkey, occ, occurrenceUri);
               log.info(
                 { atUri, occurrenceUri },
                 'backfilled missing occurrence',
@@ -601,7 +618,7 @@ export const POST: RequestHandler = async ({ request }) => {
                 // identification event arrives.
                 const backfilled = await backfillSurvey(occ.eventID);
                 if (backfilled) {
-                  await insertOccurrence(occDid, occRkey, occ, occurrenceUri);
+                  await indexOccurrence(occDid, occRkey, occ, occurrenceUri);
                   log.info(
                     { atUri, occurrenceUri, surveyUri: occ.eventID },
                     'backfilled missing survey and occurrence',

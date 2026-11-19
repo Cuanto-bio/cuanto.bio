@@ -5,7 +5,11 @@ vi.mock('$lib/server/db/taxon-mismatches', () => ({
   flagTaxonMismatch: vi.fn(),
   getTargetTaxonID: vi.fn(),
   getTaxonMismatch: vi.fn(() => Promise.resolve(null)),
-  getOccurrencesAwaitingIdentification: vi.fn(() => Promise.resolve([])),
+  getFlaggedOccurrencesAccepting: vi.fn(() => Promise.resolve([])),
+}));
+
+vi.mock('$lib/server/pds', () => ({
+  fetchAtRecord: vi.fn(() => Promise.resolve(null)),
 }));
 
 vi.mock('$lib/server/db/identifications', () => ({
@@ -21,10 +25,11 @@ import { getIdentificationRecord } from '$lib/server/db/identifications';
 import {
   clearTaxonMismatch,
   flagTaxonMismatch,
-  getOccurrencesAwaitingIdentification,
+  getFlaggedOccurrencesAccepting,
   getTargetTaxonID,
   getTaxonMismatch,
 } from '$lib/server/db/taxon-mismatches';
+import { fetchAtRecord } from '$lib/server/pds';
 import { isWithinTarget } from '$lib/server/taxon-scope';
 import {
   checkOccurrenceTaxon,
@@ -166,17 +171,38 @@ describe('checkOccurrenceTaxon', () => {
     expect(isWithinTarget).toHaveBeenCalledWith({ taxonID: GBIF_B }, A);
   });
 
-  test("waits for a GBIF taxon's accepted identification to be indexed", async () => {
+  test("fetches a GBIF taxon's accepted identification that isn't indexed", async () => {
+    vi.mocked(fetchAtRecord).mockResolvedValueOnce({
+      cid: 'bafyident',
+      value: {
+        taxonID: GBIF_B,
+        scientificName: 'Taxon b',
+        taxonRank: 'species',
+      },
+    } as never);
+    await checkOccurrenceTaxon(
+      OCC,
+      occurrence({ taxonID: GBIF_B, acceptedIdentificationID: ACCEPTED }),
+      { taxonID: A },
+    );
+    expect(fetchAtRecord).toHaveBeenCalledWith(IDENT);
+    expect(isWithinTarget).toHaveBeenCalledWith(
+      { taxonID: GBIF_B, scientificName: 'Taxon b', taxonRank: 'species' },
+      A,
+    );
+  });
+
+  test('flags a GBIF taxon whose accepted identification cannot be fetched', async () => {
+    vi.mocked(fetchAtRecord).mockRejectedValueOnce(new Error('PDS down'));
     const prior = { taxonID: A };
     await checkOccurrenceTaxon(
       OCC,
       occurrence({ taxonID: GBIF_B, acceptedIdentificationID: ACCEPTED }),
       prior,
     );
-    expect(isWithinTarget).not.toHaveBeenCalled();
-    expect(flagTaxonMismatch).toHaveBeenCalledWith(OCC, 'out_of_scope', prior, {
-      pending: true,
-    });
+    // Unresolvable, like a failed lookup: shown, so the owner can keep it.
+    expect(isWithinTarget).toHaveBeenCalledWith({ taxonID: GBIF_B }, A);
+    expect(flagTaxonMismatch).toHaveBeenCalledWith(OCC, 'out_of_scope', prior);
   });
 
   test('leaves the flag alone when the target is not indexed', async () => {
@@ -194,26 +220,26 @@ describe('checkOccurrenceTaxon', () => {
 });
 
 describe('recheckOccurrencesForIdentification', () => {
-  test('checks occurrences waiting on the identification', async () => {
-    vi.mocked(getOccurrencesAwaitingIdentification).mockResolvedValueOnce([
-      {
-        at_uri: OCC,
-        record: occurrence({
-          taxonID: GBIF_B,
-          acceptedIdentificationID: ACCEPTED,
-        }),
-      },
+  test('rechecks flagged occurrences that accept the identification', async () => {
+    const record = occurrence({
+      taxonID: GBIF_B,
+      acceptedIdentificationID: ACCEPTED,
+    });
+    vi.mocked(getFlaggedOccurrencesAccepting).mockResolvedValueOnce([
+      { at_uri: OCC, record },
     ]);
     vi.mocked(getIdentificationRecord).mockResolvedValueOnce({
       taxonID: GBIF_B,
       scientificName: 'Taxon b',
       taxonRank: 'species',
     } as never);
+    vi.mocked(isWithinTarget).mockResolvedValueOnce(true);
     await recheckOccurrencesForIdentification(IDENT);
-    expect(getOccurrencesAwaitingIdentification).toHaveBeenCalledWith(IDENT);
-    expect(flagTaxonMismatch).toHaveBeenCalledWith(OCC, 'out_of_scope', {
-      taxonID: GBIF_B,
-      acceptedIdentificationID: ACCEPTED,
-    });
+    expect(getFlaggedOccurrencesAccepting).toHaveBeenCalledWith(IDENT);
+    expect(isWithinTarget).toHaveBeenCalledWith(
+      { taxonID: GBIF_B, scientificName: 'Taxon b', taxonRank: 'species' },
+      A,
+    );
+    expect(clearTaxonMismatch).toHaveBeenCalledWith(OCC);
   });
 });

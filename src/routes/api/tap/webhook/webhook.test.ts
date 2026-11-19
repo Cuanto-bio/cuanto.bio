@@ -1780,6 +1780,46 @@ describe('POST /api/tap/webhook — taxon mismatches', () => {
     expect(checkOccurrenceTaxon).not.toHaveBeenCalled();
   });
 
+  test('checks occurrences ingested along with their survey', async () => {
+    const prior = { taxonID: 'https://www.inaturalist.org/taxa/1' };
+    vi.mocked(getIndexedTaxon).mockResolvedValueOnce(prior);
+    vi.mocked(listAtRecords).mockResolvedValueOnce([
+      { uri: OCC_URI, cid: TEST_CID, value: occurrenceEvent.record.record },
+    ]);
+    await post(surveyEvent);
+    expect(vi.mocked(getIndexedTaxon).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(insertOccurrence).mock.invocationCallOrder[0],
+    );
+    expect(checkOccurrenceTaxon).toHaveBeenCalledWith(
+      OCC_URI,
+      occurrenceEvent.record.record,
+      prior,
+    );
+  });
+
+  test('checks an occurrence backfilled for an identification', async () => {
+    const prior = { taxonID: 'https://www.inaturalist.org/taxa/1' };
+    vi.mocked(getIndexedTaxon).mockResolvedValueOnce(prior);
+    vi.mocked(insertIdentification)
+      .mockRejectedValueOnce(Object.assign(new Error('fk'), { code: '23503' }))
+      .mockResolvedValue(undefined);
+    const occurrence = {
+      $type: 'bio.lexicons.temp.v0-1.occurrence',
+      eventID: 'at://did:plc:abc123/bio.cuanto.survey/3svy',
+    };
+    vi.mocked(fetchAtRecord).mockResolvedValueOnce({
+      uri: OCC_URI,
+      cid: TEST_CID,
+      value: occurrence,
+    } as never);
+    await post(identificationEvent);
+    expect(checkOccurrenceTaxon).toHaveBeenCalledWith(
+      OCC_URI,
+      occurrence,
+      prior,
+    );
+  });
+
   test('rechecks occurrences waiting on an ingested identification', async () => {
     const resp = await post(identificationEvent);
     expect(resp.status).toBe(200);

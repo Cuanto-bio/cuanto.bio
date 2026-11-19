@@ -4,18 +4,47 @@
 // Only the occurrence's own taxonID / acceptedIdentificationID say which taxon
 // its owner accepts. Identification records are never taken as the accepted
 // taxon; one only supplies the name of a non-iNat taxonID it accepts.
+import type { Main as AtIdentification } from '$lib/lexicons/bio/lexicons/temp/v0-1/identification.defs';
 import type { Main as AtOccurrence } from '$lib/lexicons/bio/lexicons/temp/v0-1/occurrence.defs';
 import { getIdentificationRecord } from '$lib/server/db/identifications';
 import {
   clearTaxonMismatch,
   flagTaxonMismatch,
-  getOccurrencesAwaitingIdentification,
+  getFlaggedOccurrencesAccepting,
   getTargetTaxonID,
   getTaxonMismatch,
   type IndexedTaxon,
 } from '$lib/server/db/taxon-mismatches';
+import logger from '$lib/server/logger';
+import { fetchAtRecord } from '$lib/server/pds';
 import { isWithinTarget, type TaxonToResolve } from '$lib/server/taxon-scope';
 import { inatTaxonNumber } from '$lib/targets.svelte';
+
+const log = logger.child({ component: 'occurrence-taxon-check' });
+
+type IdentificationNames = Pick<
+  AtIdentification,
+  'taxonID' | 'scientificName' | 'taxonRank' | 'kingdom'
+>;
+
+/**
+ * The accepted identification, from the index or else its author's PDS: it
+ * may not have been delivered yet, or ever, if tap doesn't follow its repo.
+ * Null if neither has it.
+ */
+async function acceptedIdentification(
+  uri: string,
+): Promise<IdentificationNames | null> {
+  const indexed = await getIdentificationRecord(uri);
+  if (indexed) return indexed;
+  try {
+    const fetched = await fetchAtRecord(uri);
+    return (fetched?.value as IdentificationNames | undefined) ?? null;
+  } catch (err) {
+    log.warn({ err, uri }, 'failed to fetch accepted identification');
+    return null;
+  }
+}
 
 /**
  * Checks an occurrence just indexed with record. prior is the accepted taxon
@@ -56,12 +85,10 @@ export async function checkOccurrenceTaxon(
   // An iNat taxon is looked up by id; any other is matched to one by the name
   // its accepted identification gives it.
   if (!inatTaxonNumber(taxonID) && accepted) {
-    const ident = await getIdentificationRecord(accepted);
-    if (!ident) {
-      await flagTaxonMismatch(atUri, 'out_of_scope', prior, { pending: true });
-      return;
-    }
-    if (!ident.taxonID || ident.taxonID === taxonID) {
+    const ident = await acceptedIdentification(accepted);
+    // Without its name the taxon can't be resolved, and is flagged like any
+    // failed lookup; it's checked again if the identification arrives.
+    if (ident && (!ident.taxonID || ident.taxonID === taxonID)) {
       taxon.scientificName = ident.scientificName;
       taxon.taxonRank = ident.taxonRank;
       taxon.kingdom = ident.kingdom;
@@ -76,17 +103,16 @@ export async function checkOccurrenceTaxon(
   }
 }
 
-// Finishes checks that were waiting on this identification being indexed.
+/**
+ * Checks again flagged occurrences that accept an identification just
+ * indexed, whose name may resolve a taxon an earlier check couldn't.
+ */
 export async function recheckOccurrencesForIdentification(
   identificationUri: string,
 ): Promise<void> {
-  const occurrences =
-    await getOccurrencesAwaitingIdentification(identificationUri);
+  const occurrences = await getFlaggedOccurrencesAccepting(identificationUri);
   for (const o of occurrences) {
-    const { taxonID, acceptedIdentificationID } = o.record;
-    await checkOccurrenceTaxon(o.at_uri, o.record, {
-      ...(taxonID ? { taxonID } : {}),
-      ...(acceptedIdentificationID ? { acceptedIdentificationID } : {}),
-    });
+    // Already flagged, so the taxon it had before is stored; no prior needed.
+    await checkOccurrenceTaxon(o.at_uri, o.record, null);
   }
 }

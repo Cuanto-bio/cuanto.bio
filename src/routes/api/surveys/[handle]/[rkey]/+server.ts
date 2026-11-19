@@ -567,17 +567,26 @@ async function putSurvey(
         const existingOcc = survey.occurrences.find(
           (o) => o.atUri === occ.atUri,
         );
+        const surveyTargetID = surveyTargetUriFor(
+          did,
+          occ.surveyTargetUri,
+        ) as l.AtUriString;
+        // The form sends its target's taxon, but the accepted taxon is the
+        // owner's call and may have been changed (and kept) outside cuanto,
+        // so it's only replaced along with the target
+        // (https://tangled.org/cuanto.bio/cuanto.bio/issues/122).
+        const taxonID =
+          existingOcc?.record.surveyTargetID === surveyTargetID
+            ? existingOcc.record.taxonID
+            : occ.taxonID;
         const occRecord = Occurrence.$build({
           ...applyPhotoMetadata(
             mergeOccurrenceMetadata(existingOcc?.record, occMeta),
             occ.photoMetadata,
           ),
           eventID: survey.atUri as l.AtUriString,
-          surveyTargetID: surveyTargetUriFor(
-            did,
-            occ.surveyTargetUri,
-          ) as l.AtUriString,
-          ...(occ.taxonID ? { taxonID: occ.taxonID as l.UriString } : {}),
+          surveyTargetID,
+          ...(taxonID ? { taxonID: taxonID as l.UriString } : {}),
           organismQuantity: occ.organismQuantity,
           organismQuantityType: 'individuals',
         });

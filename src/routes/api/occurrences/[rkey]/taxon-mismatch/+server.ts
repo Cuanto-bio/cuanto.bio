@@ -5,11 +5,13 @@ import type { l } from '@atproto/lex';
 import { json } from '@sveltejs/kit';
 import type { Main as AtOccurrence } from '$lib/lexicons/bio/lexicons/temp/v0-1/occurrence.defs';
 import logger from '$lib/logger';
+import { deleteIdentificationsByOccurrenceUris } from '$lib/server/db/identifications';
 import {
+  deleteOccurrenceByUri,
   getOccurrenceByRkeyAndDid,
   type OccurrenceRow,
 } from '$lib/server/db/occurrences';
-import { detachOccurrence, insertOccurrence } from '$lib/server/db/surveys';
+import { insertOccurrence } from '$lib/server/db/surveys';
 import {
   clearTaxonMismatch,
   getTaxonMismatch,
@@ -38,8 +40,8 @@ async function loadFlagged(
   if (!occurrence)
     return { error: json({ error: 'Not found' }, { status: 404 }) };
   const details = await getTaxonMismatch(occurrence.at_uri);
-  // A kept or pending flag isn't shown, so there's nothing to resolve.
-  if (!details || details.keptTaxonID || details.pendingIdentification) {
+  // A kept flag isn't shown, so there's nothing to resolve.
+  if (!details || details.keptTaxonID) {
     return {
       error: json(
         { error: "Occurrence's taxon is not flagged" },
@@ -183,9 +185,13 @@ export const POST: RequestHandler = async ({ request, locals, params }) => {
 
     await putRecord(did, OCCURRENCE_NSID, occurrence.rkey, updated);
     if (action === 'remove-from-survey') {
-      // Reads as detached from here on, as an eventID removed elsewhere would
-      // (https://tangled.org/cuanto.bio/cuanto.bio/issues/121).
-      await detachOccurrence(occurrence.at_uri, updated, 'event_id_removed');
+      // The owner removed it here, so it's dropped from the index like #121's
+      // removal rather than detached, which reads as changed outside cuanto.
+      // Once it's unindexed, tap's event for this write has nothing to detach.
+      // identifications.occurrence_uri has no ON DELETE CASCADE, so they go
+      // first; deleting the row clears its record_issues too.
+      await deleteIdentificationsByOccurrenceUris([occurrence.at_uri]);
+      await deleteOccurrenceByUri(occurrence.at_uri);
     } else {
       await insertOccurrence(did, occurrence.rkey, updated, occurrence.at_uri);
     }

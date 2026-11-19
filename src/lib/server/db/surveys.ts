@@ -115,11 +115,11 @@ export async function getOccurrencesForSurveys(
       ri.detected_at AS taxon_mismatch_at
     FROM survey_occurrences o
     LEFT JOIN survey_targets st ON st.at_uri = o.record->>'surveyTargetID'
-    -- Kept and pending flags are hidden; see TaxonMismatchDetails.
+    -- Kept flags are hidden; see TaxonMismatchDetails.
     LEFT JOIN record_issues ri
       ON ri.at_uri = o.at_uri
       AND ri.kind = 'occurrence_taxon_mismatch'
-      AND NOT ri.details ?| array['keptTaxonID', 'pendingIdentification']
+      AND NOT ri.details ? 'keptTaxonID'
     WHERE o.survey_uri = ANY(${surveyUris})
   `;
 }

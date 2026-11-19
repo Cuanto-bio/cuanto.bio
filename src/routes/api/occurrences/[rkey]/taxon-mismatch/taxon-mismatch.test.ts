@@ -2,11 +2,15 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 vi.mock('$lib/server/db/occurrences', () => ({
   getOccurrenceByRkeyAndDid: vi.fn(),
+  deleteOccurrenceByUri: vi.fn(),
+}));
+
+vi.mock('$lib/server/db/identifications', () => ({
+  deleteIdentificationsByOccurrenceUris: vi.fn(),
 }));
 
 vi.mock('$lib/server/db/surveys', () => ({
   insertOccurrence: vi.fn(),
-  detachOccurrence: vi.fn(() => Promise.resolve(true)),
 }));
 
 vi.mock('$lib/server/db/taxon-mismatches', () => ({
@@ -38,8 +42,12 @@ vi.mock('$lib/logger', () => ({
   default: { child: vi.fn().mockReturnValue({ error: vi.fn() }) },
 }));
 
-import { getOccurrenceByRkeyAndDid } from '$lib/server/db/occurrences';
-import { detachOccurrence, insertOccurrence } from '$lib/server/db/surveys';
+import { deleteIdentificationsByOccurrenceUris } from '$lib/server/db/identifications';
+import {
+  deleteOccurrenceByUri,
+  getOccurrenceByRkeyAndDid,
+} from '$lib/server/db/occurrences';
+import { insertOccurrence } from '$lib/server/db/surveys';
 import {
   clearTaxonMismatch,
   getTaxonMismatch,
@@ -278,18 +286,17 @@ describe('POST', () => {
     expect(resp.status).toBe(422);
   });
 
-  test('removes it from the survey, leaving it detached', async () => {
+  test('removes it from the survey and from the index', async () => {
     const resp = await POST(event('POST', { action: 'remove-from-survey' }));
     expect(resp.status).toBe(200);
     const { eventID: _, ...rest } = PDS_RECORD;
     expect(putRecordArg()).toEqual(rest);
-    expect(detachOccurrence).toHaveBeenCalledWith(
+    // Dropped like #121's removal, not left to read as detached outside cuanto.
+    expect(deleteIdentificationsByOccurrenceUris).toHaveBeenCalledWith([
       OCC_URI,
-      rest,
-      'event_id_removed',
-    );
+    ]);
+    expect(deleteOccurrenceByUri).toHaveBeenCalledWith(OCC_URI);
     expect(insertOccurrence).not.toHaveBeenCalled();
-    expect(clearTaxonMismatch).toHaveBeenCalledWith(OCC_URI);
   });
 
   test('keeps an out_of_scope taxon as it is', async () => {

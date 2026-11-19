@@ -9,16 +9,12 @@ import sql from './index.js';
 export const TAXON_MISMATCH_KIND = 'occurrence_taxon_mismatch';
 
 /**
- * What's stored in details. Two markers hide a flag from the owner without
- * forgetting what the occurrence had before:
- *   keptTaxonID            the owner chose to keep this taxon; a later change
- *                          to another out-of-scope taxon flags it again
- *   pendingIdentification  the taxon can only be checked by its accepted
- *                          identification's name, which isn't indexed yet
+ * What's stored in details. keptTaxonID hides a flag from the owner without
+ * forgetting what the occurrence had before: they chose to keep this taxon,
+ * and a later change to another out-of-scope taxon flags it again.
  */
 export interface TaxonMismatchDetails extends OccurrenceTaxonMismatch {
   keptTaxonID?: string;
-  pendingIdentification?: boolean;
 }
 
 // The accepted taxon an occurrence had, as indexed.
@@ -74,25 +70,16 @@ export async function getTargetTaxonID(
 /**
  * Flags an occurrence. The first detection stores the accepted taxon it had
  * before (prior); a later one only changes the reason, since by then its
- * record has already lost them. Flagging again un-hides a kept or pending
- * flag. detected_at moves when the reason changes or the flag reappears, since
+ * record has already lost them. Flagging again un-hides a kept flag.
+ * detected_at moves when the reason changes or the flag reappears, since
  * the UI shows the date with the reason.
  */
 export async function flagTaxonMismatch(
   atUri: string,
   reason: OccurrenceTaxonMismatch['reason'],
   prior: IndexedTaxon | null,
-  { pending = false }: { pending?: boolean } = {},
 ): Promise<void> {
-  const details: TaxonMismatchDetails = {
-    reason,
-    ...prior,
-    ...(pending ? { pendingIdentification: true } : {}),
-  };
-  const update = {
-    reason,
-    ...(pending ? { pendingIdentification: true } : {}),
-  };
+  const details: TaxonMismatchDetails = { reason, ...prior };
   await sql`
     INSERT INTO record_issues (at_uri, kind, details)
     VALUES (
@@ -101,11 +88,11 @@ export async function flagTaxonMismatch(
       ${sql.json(details as unknown as Parameters<typeof sql.json>[0])}
     )
     ON CONFLICT (at_uri, kind) DO UPDATE SET
-      details = (record_issues.details - 'keptTaxonID' - 'pendingIdentification')
-        || ${sql.json(update)},
+      details = (record_issues.details - 'keptTaxonID')
+        || ${sql.json({ reason })},
       detected_at = CASE
         WHEN record_issues.details->>'reason' IS DISTINCT FROM ${reason}::text
-          OR record_issues.details ?| array['keptTaxonID', 'pendingIdentification']
+          OR record_issues.details ? 'keptTaxonID'
         THEN now()
         ELSE record_issues.detected_at
       END
@@ -131,8 +118,8 @@ export async function clearTaxonMismatch(atUri: string): Promise<void> {
   `;
 }
 
-// Occurrences whose flag waits on this identification being indexed.
-export async function getOccurrencesAwaitingIdentification(
+// Flagged occurrences whose accepted identification is this one.
+export async function getFlaggedOccurrencesAccepting(
   identificationUri: string,
 ): Promise<{ at_uri: string; record: AtOccurrence }[]> {
   return sql<{ at_uri: string; record: AtOccurrence }[]>`
@@ -140,7 +127,6 @@ export async function getOccurrencesAwaitingIdentification(
     FROM record_issues ri
     JOIN occurrences o ON o.at_uri = ri.at_uri
     WHERE ri.kind = ${TAXON_MISMATCH_KIND}
-      AND ri.details ? 'pendingIdentification'
       AND o.record->'acceptedIdentificationID'->>'uri' = ${identificationUri}
   `;
 }
