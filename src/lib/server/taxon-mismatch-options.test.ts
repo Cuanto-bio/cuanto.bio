@@ -148,6 +148,40 @@ describe('getTaxonMismatchOptions', () => {
     expect(options.candidates).toEqual([]);
   });
 
+  test('does not offer relinking the original as a candidate too', async () => {
+    const orig = ident('orig', INAT(10), 'Species a');
+    vi.mocked(getIdentificationsByOccurrenceUri).mockResolvedValueOnce([orig]);
+    vi.mocked(getTaxonTargetsInForce).mockResolvedValueOnce([
+      target('a', 10),
+      target('genusA', 9),
+    ]);
+    vi.mocked(resolveInatAncestry).mockResolvedValue([1, 9, 10]);
+    const options = await getTaxonMismatchOptions(
+      {
+        ...occurrence,
+        record: {
+          ...occurrence.record,
+          surveyTargetID: target('a', 10).survey_target_uri,
+        } as AtOccurrence,
+      },
+      {
+        reason: 'taxon_removed',
+        taxonID: INAT(10),
+        acceptedIdentificationID: { uri: identUri('orig'), cid: 'bafy' },
+      },
+    );
+    expect(options.original).toEqual({ scientificName: 'Species a' });
+    // Its own target is what "relink the original" restores; another target
+    // it fits is still a distinct choice.
+    expect(options.candidates).toEqual([
+      {
+        identificationUri: identUri('orig'),
+        scientificName: 'Species a',
+        targets: [candidateTarget('genusA')],
+      },
+    ]);
+  });
+
   test('offers the original taxon while its identification exists', async () => {
     vi.mocked(getIdentificationsByOccurrenceUri).mockResolvedValue([
       ident('orig', INAT(10), 'Species a'),

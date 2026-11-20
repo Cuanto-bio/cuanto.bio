@@ -76,7 +76,19 @@ export async function getTaxonMismatchOptions(
     }),
   );
   const candidates: TaxonMismatchOptions['candidates'] = [];
-  for (const [index, matched] of matchedByIdent.entries()) {
+  for (const [index, all] of matchedByIdent.entries()) {
+    // Accepting the original identification toward the target the occurrence
+    // already counts toward is what relinking the original does, so it isn't
+    // offered twice.
+    const matched = original
+      ? all.filter(
+          (t) =>
+            !(
+              idents[index].at_uri === details.acceptedIdentificationID?.uri &&
+              t.surveyTargetUri === occurrence.record.surveyTargetID
+            ),
+        )
+      : all;
     if (matched.length > 0) {
       candidates.push({ ...identifications[index], targets: matched });
     }

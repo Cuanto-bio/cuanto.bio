@@ -139,7 +139,9 @@ test('owner can keep an occurrence re-identified outside its target', async ({
   await item.getByRole('button', { name: 'Resolve' }).click();
   const dialog = page.getByRole('dialog');
   await expect(
-    dialog.getByRole('button', { name: /Orienthella piunca.*Fisher's aeolid/ }),
+    dialog.getByRole('button', {
+      name: "Count toward Fisher's aeolid (Orienthella piunca)",
+    }),
   ).toBeVisible();
   await expect(
     dialog.getByRole('button', {

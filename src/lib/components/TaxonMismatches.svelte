@@ -12,8 +12,8 @@ import * as Button from '$lib/components/ui/button';
 import * as Dialog from '$lib/components/ui/dialog';
 import { detachedOccurrenceTaxon } from '$lib/detachedOccurrences';
 import type { Occurrence, Target } from '$lib/offline/db';
-import { targetLabel } from '$lib/targets.svelte';
 import {
+  candidateLabel,
   type TaxonMismatchOptions,
   taxonMismatchSummary,
 } from '$lib/taxonMismatches';
@@ -43,9 +43,8 @@ function endpoint(occ: Occurrence) {
   return `/api/occurrences/${parseAtUri(occ.atUri).rkey}/taxon-mismatch`;
 }
 
-function targetName(protocolTargetUri: string | undefined) {
-  const target = targets.find((t) => t.atUri === protocolTargetUri);
-  return target ? targetLabel(target.record.scope) : 'another target';
+function targetScope(protocolTargetUri: string | undefined) {
+  return targets.find((t) => t.atUri === protocolTargetUri)?.record.scope;
 }
 
 async function open(occ: Flagged) {
@@ -96,6 +95,26 @@ async function act(body: {
   {:else}
     {name.verbatimTargetScope ?? 'Unknown target'}
   {/if}
+{/snippet}
+
+<!--
+  Every option is the same full-width, single-line button; a label too long for
+  the dialog is truncated, with the whole of it in its tooltip.
+-->
+{#snippet option(
+  label: string,
+  body: Parameters<typeof act>[0],
+  variant: 'outline' | 'secondary' | 'destructive' = 'outline',
+)}
+  <Button.Root
+    {variant}
+    class="w-full"
+    title={label}
+    disabled={busy}
+    onclick={() => act(body)}
+  >
+    <span class="truncate">{label}</span>
+  </Button.Root>
 {/snippet}
 
 {#if occurrences.length > 0}
@@ -163,29 +182,21 @@ async function act(body: {
           <section class="flex flex-col gap-2">
             <h3 class="font-medium">Keep counting it toward a target</h3>
             {#if options.original}
-              <Button.Root
-                variant="outline"
-                disabled={busy}
-                onclick={() => act({ action: 'relink-original' })}
-              >
-                Relink to {options.original.scientificName ?? 'its original taxon'}
-              </Button.Root>
+              {@render option(
+                `Relink to ${options.original.scientificName ?? 'its original taxon'}`,
+                { action: 'relink-original' },
+              )}
             {/if}
             {#each options.candidates as candidate (candidate.identificationUri)}
               {#each candidate.targets as t (t.surveyTargetUri)}
-                <Button.Root
-                  variant="outline"
-                  class="h-auto whitespace-normal text-left"
-                  disabled={busy}
-                  onclick={() =>
-                    act({
-                      action: 'relink-identification',
-                      identificationUri: candidate.identificationUri,
-                      surveyTargetUri: t.surveyTargetUri,
-                    })}
-                >
-                  Count as {candidate.scientificName} toward {targetName(t.protocolTargetUri)}
-                </Button.Root>
+                {@render option(
+                  candidateLabel(candidate.scientificName, targetScope(t.protocolTargetUri)),
+                  {
+                    action: 'relink-identification',
+                    identificationUri: candidate.identificationUri,
+                    surveyTargetUri: t.surveyTargetUri,
+                  },
+                )}
               {/each}
             {/each}
           </section>
@@ -194,38 +205,18 @@ async function act(body: {
           <section class="flex flex-col gap-2">
             <h3 class="font-medium">Make it incidental</h3>
             {#each options.identifications as ident (ident.identificationUri)}
-              <Button.Root
-                variant="outline"
-                class="h-auto whitespace-normal text-left"
-                disabled={busy}
-                onclick={() =>
-                  act({
-                    action: 'make-incidental',
-                    identificationUri: ident.identificationUri,
-                  })}
-              >
-                Make incidental as {ident.scientificName}
-              </Button.Root>
+              {@render option(`Make incidental as ${ident.scientificName}`, {
+                action: 'make-incidental',
+                identificationUri: ident.identificationUri,
+              })}
             {/each}
           </section>
         {/if}
-        <section class="flex flex-wrap gap-2">
-          <Button.Root
-            variant="destructive"
-            disabled={busy}
-            onclick={() => act({ action: 'remove-from-survey' })}
-          >
-            Remove from survey
-          </Button.Root>
+        <section class="flex flex-col gap-2">
           {#if options.canKeep}
-            <Button.Root
-              variant="secondary"
-              disabled={busy}
-              onclick={() => act({ action: 'keep' })}
-            >
-              Keep as is
-            </Button.Root>
+            {@render option('Keep as is', { action: 'keep' }, 'secondary')}
           {/if}
+          {@render option('Remove from survey', { action: 'remove-from-survey' }, 'destructive')}
         </section>
         {#if actError}
           <p class="text-destructive text-xs">{actError}</p>
