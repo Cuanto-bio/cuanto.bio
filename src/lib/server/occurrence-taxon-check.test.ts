@@ -6,6 +6,7 @@ vi.mock('$lib/server/db/taxon-mismatches', () => ({
   getTargetTaxonID: vi.fn(),
   getTaxonMismatch: vi.fn(() => Promise.resolve(null)),
   getFlaggedOccurrencesAccepting: vi.fn(() => Promise.resolve([])),
+  getTargetedOccurrencesWithTaxon: vi.fn(() => Promise.resolve([])),
 }));
 
 vi.mock('$lib/server/pds', () => ({
@@ -26,6 +27,7 @@ import {
   clearTaxonMismatch,
   flagTaxonMismatch,
   getFlaggedOccurrencesAccepting,
+  getTargetedOccurrencesWithTaxon,
   getTargetTaxonID,
   getTaxonMismatch,
 } from '$lib/server/db/taxon-mismatches';
@@ -33,6 +35,7 @@ import { fetchAtRecord } from '$lib/server/pds';
 import { isWithinTarget } from '$lib/server/taxon-scope';
 import {
   checkOccurrenceTaxon,
+  recheckAllOccurrenceTaxa,
   recheckOccurrencesForIdentification,
 } from './occurrence-taxon-check';
 
@@ -241,5 +244,32 @@ describe('recheckOccurrencesForIdentification', () => {
       A,
     );
     expect(clearTaxonMismatch).toHaveBeenCalledWith(OCC);
+  });
+});
+
+describe('recheckAllOccurrenceTaxa', () => {
+  const OCC2 = 'at://did:plc:bob/bio.lexicons.temp.v0-1.occurrence/o2';
+
+  test('flags an indexed occurrence whose taxon is outside its target', async () => {
+    vi.mocked(getTargetedOccurrencesWithTaxon).mockResolvedValueOnce([
+      { at_uri: OCC, record: occurrence({ taxonID: B }) },
+    ]);
+    const result = await recheckAllOccurrenceTaxa();
+    expect(isWithinTarget).toHaveBeenCalledWith({ taxonID: B }, A);
+    // The taxon it had before the re-identification isn't known.
+    expect(flagTaxonMismatch).toHaveBeenCalledWith(OCC, 'out_of_scope', null);
+    expect(result).toEqual({ checked: 1, failed: 0 });
+  });
+
+  test('keeps going when one check fails', async () => {
+    vi.mocked(getTargetedOccurrencesWithTaxon).mockResolvedValueOnce([
+      { at_uri: OCC, record: occurrence({ taxonID: B }) },
+      { at_uri: OCC2, record: occurrence({ taxonID: B }) },
+    ]);
+    vi.mocked(isWithinTarget).mockRejectedValueOnce(new Error('iNat down'));
+    const result = await recheckAllOccurrenceTaxa();
+    expect(flagTaxonMismatch).toHaveBeenCalledTimes(1);
+    expect(flagTaxonMismatch).toHaveBeenCalledWith(OCC2, 'out_of_scope', null);
+    expect(result).toEqual({ checked: 1, failed: 1 });
   });
 });

@@ -11,6 +11,7 @@ import {
   clearTaxonMismatch,
   flagTaxonMismatch,
   getFlaggedOccurrencesAccepting,
+  getTargetedOccurrencesWithTaxon,
   getTargetTaxonID,
   getTaxonMismatch,
   type IndexedTaxon,
@@ -115,4 +116,31 @@ export async function recheckOccurrencesForIdentification(
     // Already flagged, so the taxon it had before is stored; no prior needed.
     await checkOccurrenceTaxon(o.at_uri, o.record, null);
   }
+}
+
+/**
+ * Checks every indexed targeted occurrence that has a taxonID, catching
+ * re-identifications indexed before ingest checked them. One without a
+ * taxonID can't be judged: its index row no longer says whether it ever had
+ * one. Each is checked with no prior, since the taxon it had before isn't
+ * known; an occurrence already flagged keeps what its flag stored.
+ */
+export async function recheckAllOccurrenceTaxa(): Promise<{
+  checked: number;
+  failed: number;
+}> {
+  const occurrences = await getTargetedOccurrencesWithTaxon();
+  let checked = 0;
+  let failed = 0;
+  // One at a time, to go easy on iNat and GBIF.
+  for (const o of occurrences) {
+    try {
+      await checkOccurrenceTaxon(o.at_uri, o.record, null);
+      checked++;
+    } catch (err) {
+      log.error({ err, atUri: o.at_uri }, 'taxon recheck failed');
+      failed++;
+    }
+  }
+  return { checked, failed };
 }

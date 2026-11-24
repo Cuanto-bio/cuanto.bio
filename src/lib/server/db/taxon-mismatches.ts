@@ -131,6 +131,19 @@ export async function getFlaggedOccurrencesAccepting(
   `;
 }
 
+// Indexed occurrences that count toward a survey target and name a taxon.
+export async function getTargetedOccurrencesWithTaxon(): Promise<
+  { at_uri: string; record: AtOccurrence }[]
+> {
+  return sql<{ at_uri: string; record: AtOccurrence }[]>`
+    SELECT at_uri, record
+    FROM occurrences
+    WHERE record->>'surveyTargetID' IS NOT NULL
+      AND record->>'taxonID' IS NOT NULL
+    ORDER BY at_uri
+  `;
+}
+
 export interface TargetInForce {
   survey_target_uri: string;
   protocol_target_uri: string;

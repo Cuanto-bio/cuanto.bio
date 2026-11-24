@@ -151,6 +151,20 @@ Like the migrations, this runs `scripts/backfill-surveys.ts` inside the app cont
 `railway ssh`. Existing rows are updated in place, so re-running it is safe. Don't put
 `--` before the DID: pnpm passes it through to the script, which will treat it as the DID.
 
+To flag targeted occurrences whose accepted taxon was changed to one outside their survey
+target before the webhook checked taxa, POST to the admin endpoint with the app's
+`TAP_ADMIN_PASSWORD`:
+
+```sh
+curl -X POST -H "Authorization: Basic $(echo -n admin:PASSWORD | base64)" \
+  https://HOST/api/admin/recheck-taxon-mismatches
+```
+
+It returns 202 right away, rechecks every indexed targeted occurrence with a taxonID in the
+background, and logs the counts when done. Re-running it is safe. It can't catch an
+occurrence whose taxonID was removed: once that removal is indexed, nothing records that it
+had one.
+
 ## Native apps (iOS & Android)
 
 The iOS and Android apps are thin [Capacitor](https://capacitorjs.com) wrappers
