@@ -29,6 +29,11 @@ services:
     volumes:
       - tap_data:/data
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "10"
 
 volumes:
   db_data:
