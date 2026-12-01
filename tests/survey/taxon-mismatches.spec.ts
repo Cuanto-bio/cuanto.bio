@@ -243,3 +243,58 @@ test('signed-out visitors see a badge instead of actions', async ({
     await teardownDid(sql, VIEWER_DID);
   }
 });
+
+test('resolve options wrap inside a narrow dialog', async ({
+  page,
+  request,
+  sql,
+  protocolRkey: _signedIn,
+}) => {
+  const { protocolRkey, surveyRkey, occUri, record } =
+    await seedTargetedOccurrence(sql, SURVEY_DID);
+  const { taxonID: _t, acceptedIdentificationID: _a, ...withoutTaxon } = record;
+  await editOccurrence(request, occUri, withoutTaxon);
+
+  await page.setViewportSize({ width: 360, height: 800 });
+  await openSurvey(page, protocolRkey, surveyRkey);
+  await page
+    .getByTestId('taxon-mismatch')
+    .getByRole('button', { name: 'Resolve' })
+    .click();
+  const dialog = page.getByRole('dialog');
+  const longest = dialog.getByRole('button', {
+    name: "Count toward Fisher's aeolid (Orienthella piunca)",
+  });
+  await expect(longest).toBeVisible();
+  // The title wraps clear of the close button.
+  const titleTextRight = await dialog
+    .getByRole('heading')
+    .first()
+    .evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range.getBoundingClientRect().right;
+    });
+  const closeBox = await dialog
+    .getByRole('button', { name: 'Close' })
+    .boundingBox();
+  if (!closeBox) throw new Error('close button has no box');
+  expect(titleTextRight).toBeLessThanOrEqual(closeBox.x);
+  const buttons = dialog.getByRole('button', { name: /^(?!Close)/ });
+  const dialogBox = await dialog.boundingBox();
+  if (!dialogBox) throw new Error('dialog has no box');
+  for (const button of await buttons.all()) {
+    const box = await button.boundingBox();
+    if (!box) throw new Error('button has no box');
+    expect(box.x + box.width).toBeLessThanOrEqual(
+      dialogBox.x + dialogBox.width,
+    );
+    // Long labels wrap rather than being clipped.
+    const clipped = await button.evaluate((el) =>
+      [el, ...el.querySelectorAll('*')].some(
+        (node) => node.scrollWidth > node.clientWidth,
+      ),
+    );
+    expect(clipped).toBe(false);
+  }
+});

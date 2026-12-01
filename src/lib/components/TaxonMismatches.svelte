@@ -98,8 +98,8 @@ async function act(body: {
 {/snippet}
 
 <!--
-  Every option is the same full-width, single-line button; a label too long for
-  the dialog is truncated, with the whole of it in its tooltip.
+  Every option is the same full-width button; a label too long for the dialog
+  wraps, since its tail is often what tells two options apart.
 -->
 {#snippet option(
   label: string,
@@ -108,12 +108,11 @@ async function act(body: {
 )}
   <Button.Root
     {variant}
-    class="w-full"
-    title={label}
+    class="h-auto min-h-9 w-full py-2 whitespace-normal wrap-break-word"
     disabled={busy}
     onclick={() => act(body)}
   >
-    <span class="truncate">{label}</span>
+    {label}
   </Button.Root>
 {/snippet}
 
@@ -162,7 +161,7 @@ async function act(body: {
     if (!o) resolving = null;
   }}
 >
-  <Dialog.Content>
+  <Dialog.Content class="sm:max-w-xl lg:max-w-2xl">
     <Dialog.Header>
       <Dialog.Title>What should this occurrence count as?</Dialog.Title>
       <Dialog.Description>
@@ -177,7 +176,8 @@ async function act(body: {
     {:else if !options}
       <p class="text-muted-foreground text-sm">Loading options…</p>
     {:else}
-      <div class="flex flex-col gap-4 text-sm">
+      <!-- min-w-0 keeps a long unbroken label from widening Dialog.Content's grid track -->
+      <div class="flex min-w-0 flex-col gap-4 text-sm">
         {#if options.original || options.candidates.length > 0}
           <section class="flex flex-col gap-2">
             <h3 class="font-medium">Keep counting it toward a target</h3>
